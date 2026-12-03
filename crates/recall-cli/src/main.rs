@@ -106,6 +106,10 @@ enum Commands {
         #[arg(long)]
         model: Option<String>,
 
+        /// Disable automatic on-demand `flm serve` launch for --vlm
+        #[arg(long)]
+        no_on_demand: bool,
+
         /// Apply heuristic code block filter to recognized text
         #[arg(long)]
         filter_code: bool,
@@ -149,6 +153,10 @@ enum Commands {
         /// FastFlowLM server URL (defaults to http://127.0.0.1:52625)
         #[arg(long)]
         flm_url: Option<String>,
+
+        /// Disable automatic on-demand `flm serve` launch (require already-running server)
+        #[arg(long)]
+        no_on_demand: bool,
     },
 }
 
@@ -294,14 +302,25 @@ fn main() -> Result<()> {
             image,
             vlm,
             model,
+            no_on_demand,
             filter_code,
             json,
         } => {
             let env_status = NpuEnvironmentStatus::probe(&cfg.ocr);
+            let mut _ephemeral_guard = None;
             let mut engine: Box<dyn OcrEngine> = if vlm {
                 let model_tag = model.unwrap_or_else(|| cfg.flm.vlm_model.clone());
+                let base_client = FlmClient::new(cfg.flm.endpoint.clone(), cfg.flm.timeout_secs);
+                let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
+                if !base_client.is_healthy() && allow_on_demand && !json {
+                    eprintln!("[npu] Loading {model_tag} on AMD XDNA 2 NPU (on-demand)...");
+                }
+                let (ready_client, guard) =
+                    base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?;
+                let endpoint = ready_client.endpoint().to_string();
+                _ephemeral_guard = guard;
                 Box::new(FlmVlmOcrEngine::new(
-                    cfg.flm.endpoint.clone(),
+                    endpoint,
                     model_tag,
                     cfg.flm.timeout_secs,
                 ))
@@ -402,6 +421,7 @@ fn main() -> Result<()> {
             limit,
             model,
             flm_url,
+            no_on_demand,
         } => {
             let question_text = question.join(" ").trim().to_string();
             if question_text.is_empty() {
@@ -460,7 +480,14 @@ fn main() -> Result<()> {
 
             let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
             let model_tag = model.unwrap_or_else(|| cfg.flm.chat_model.clone());
-            let client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
+            let base_client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
+            let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
+
+            if !base_client.is_healthy() && allow_on_demand {
+                eprintln!("[npu] Loading {model_tag} on AMD XDNA 2 NPU (on-demand)...");
+            }
+            let (client, guard) =
+                base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?;
 
             let system_prompt = "You are a private local screen-recall assistant running on AMD XDNA NPU. Answer the user's question concisely in the same language as the question using ONLY the provided screen capture records. Cite timestamps and app names when relevant. If the answer is not in the records, say so clearly.";
             let user_prompt = format!(
@@ -468,6 +495,14 @@ fn main() -> Result<()> {
             );
 
             let answer = client.chat_completion(&model_tag, system_prompt, &user_prompt)?;
+            if let Some(g) = &guard {
+                eprintln!(
+                    "[npu] Done (model={}, cold_load={} ms; unloading NPU memory)",
+                    g.model(),
+                    g.load_ms()
+                );
+            }
+            drop(guard);
             println!("{answer}");
             Ok(())
         }
