@@ -155,18 +155,21 @@ impl EphemeralFlmGuard {
         self.load_ms
     }
 
-    /// Spawns a temporary `flm serve <model>` on a free localhost port and waits
-    /// until `/v1/models` responds HTTP 200.
+    /// Spawns a temporary `flm serve <model>` on a free localhost port with an 8192-token
+    /// context window and waits until `/v1/models` responds HTTP 200.
     pub fn start(model: &str, power_mode: &str, startup_timeout_secs: u64) -> Result<Self> {
+        let model_norm = model.trim().to_lowercase();
         let port = pick_free_local_port()?;
         let start = Instant::now();
 
         let mut child = Command::new("flm")
             .args([
                 "serve",
-                model,
+                &model_norm,
                 "--pmode",
                 power_mode,
+                "--ctx-len",
+                "8192",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -179,7 +182,9 @@ impl EphemeralFlmGuard {
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| {
-                format!("Failed to launch on-demand `flm serve {model}` (is fastflowlm installed?)")
+                format!(
+                    "Failed to launch on-demand `flm serve {model_norm}` (is fastflowlm installed?)"
+                )
             })?;
 
         let probe_client = FlmClient::new(format!("http://127.0.0.1:{port}"), 5);
@@ -188,15 +193,20 @@ impl EphemeralFlmGuard {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!(
-                    "On-demand `flm serve {model}` exited prematurely ({status}). Check `flm check {model}` and `recall npu-status`."
+                    "On-demand `flm serve {model_norm}` exited prematurely ({status}). Check `flm check {model_norm}` and `recall npu-status`."
                 );
             }
             if probe_client.is_healthy() {
                 let load_ms = start.elapsed().as_millis() as u64;
-                info!(model, port, load_ms, "On-demand FastFlowLM NPU server ready");
+                info!(
+                    model = %model_norm,
+                    port,
+                    load_ms,
+                    "On-demand FastFlowLM NPU server ready"
+                );
                 return Ok(Self {
                     child,
-                    model: model.to_string(),
+                    model: model_norm,
                     port,
                     load_ms,
                 });
@@ -205,7 +215,7 @@ impl EphemeralFlmGuard {
                 let _ = child.kill();
                 let _ = child.wait();
                 bail!(
-                    "Timed out after {}s waiting for on-demand `flm serve {model}` on port {port}",
+                    "Timed out after {}s waiting for on-demand `flm serve {model_norm}` on port {port}",
                     deadline.as_secs()
                 );
             }
@@ -311,9 +321,11 @@ impl FlmClient {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String> {
+        let model_norm = model.trim().to_lowercase();
         let body = json!({
-            "model": model,
-            "temperature": 0.2,
+            "model": model_norm,
+            "temperature": 0.1,
+            "max_tokens": 512,
             "stream": false,
             "messages": [
                 { "role": "system", "content": system_prompt },
