@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Write};
-use std::net::TcpStream;
-use std::process::Command;
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -133,6 +133,101 @@ pub fn probe_npu_stack() -> NpuStackDiagnostics {
     }
 }
 
+/// RAII guard for a temporary on-demand `flm serve` process.
+/// Automatically terminates the server when dropped so NPU/RAM usage returns to 0 MB.
+pub struct EphemeralFlmGuard {
+    child: Child,
+    model: String,
+    port: u16,
+    load_ms: u64,
+}
+
+impl EphemeralFlmGuard {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn load_ms(&self) -> u64 {
+        self.load_ms
+    }
+
+    /// Spawns a temporary `flm serve <model>` on a free localhost port and waits
+    /// until `/v1/models` responds HTTP 200.
+    pub fn start(model: &str, power_mode: &str, startup_timeout_secs: u64) -> Result<Self> {
+        let port = pick_free_local_port()?;
+        let start = Instant::now();
+
+        let mut child = Command::new("flm")
+            .args([
+                "serve",
+                model,
+                "--pmode",
+                power_mode,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--cors",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| {
+                format!("Failed to launch on-demand `flm serve {model}` (is fastflowlm installed?)")
+            })?;
+
+        let probe_client = FlmClient::new(format!("http://127.0.0.1:{port}"), 5);
+        let deadline = Duration::from_secs(startup_timeout_secs.max(10));
+
+        loop {
+            if let Some(status) = child.try_wait()? {
+                bail!(
+                    "On-demand `flm serve {model}` exited prematurely ({status}). Check `flm check {model}` and `recall npu-status`."
+                );
+            }
+            if probe_client.is_healthy() {
+                let load_ms = start.elapsed().as_millis() as u64;
+                info!(model, port, load_ms, "On-demand FastFlowLM NPU server ready");
+                return Ok(Self {
+                    child,
+                    model: model.to_string(),
+                    port,
+                    load_ms,
+                });
+            }
+            if start.elapsed() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!(
+                    "Timed out after {}s waiting for on-demand `flm serve {model}` on port {port}",
+                    deadline.as_secs()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for EphemeralFlmGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        debug!(model = %self.model, port = self.port, "Stopped on-demand FastFlowLM NPU server");
+    }
+}
+
+fn pick_free_local_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .context("Failed to bind ephemeral localhost port for on-demand FastFlowLM")?;
+    Ok(listener.local_addr()?.port())
+}
+
 /// Zero-dependency HTTP/1.1 client for a local FastFlowLM (`flm serve`) OpenAI-compatible
 /// server running natively on AMD XDNA 2 NPU (default `http://127.0.0.1:52625`).
 #[derive(Debug, Clone)]
@@ -151,6 +246,62 @@ impl FlmClient {
 
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// Fast health probe (`GET /v1/models`) to check if a FastFlowLM server is already listening.
+    pub fn is_healthy(&self) -> bool {
+        let Ok((host_port, base_path)) = parse_http_endpoint(&self.endpoint) else {
+            return false;
+        };
+        let Ok(mut addrs) = host_port.to_socket_addrs() else {
+            return false;
+        };
+        let Some(addr) = addrs.next() else {
+            return false;
+        };
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+        let req = format!(
+            "GET {base_path}/v1/models HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 64];
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => std::str::from_utf8(&buf[..n])
+                .map(|s| s.contains(" 200 "))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Returns a ready `FlmClient`: reuses an already-running server if healthy,
+    /// otherwise starts an ephemeral on-demand `flm serve` when `allow_on_demand` is true.
+    pub fn ensure_ready(
+        &self,
+        model: &str,
+        power_mode: &str,
+        allow_on_demand: bool,
+    ) -> Result<(FlmClient, Option<EphemeralFlmGuard>)> {
+        if self.is_healthy() {
+            return Ok((self.clone(), None));
+        }
+        if !allow_on_demand {
+            bail!(
+                "No FastFlowLM server running at {} (start it with `flm serve {model} --pmode {power_mode}` or enable flm.on_demand)",
+                self.endpoint
+            );
+        }
+        let guard = EphemeralFlmGuard::start(model, power_mode, 45)?;
+        let ephemeral = FlmClient::new(
+            format!("http://127.0.0.1:{}", guard.port()),
+            self.timeout.as_secs(),
+        );
+        Ok((ephemeral, Some(guard)))
     }
 
     /// Sends a text chat completion request to FastFlowLM (`/v1/chat/completions`).
