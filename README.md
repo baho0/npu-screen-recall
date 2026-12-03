@@ -24,9 +24,10 @@ cargo run --bin recalld -- --check
 # 4. Verify Turkish OCR + heuristic code filter on a screenshot
 cargo run --bin recall -- ocr-test screenshot.png --filter-code
 
-# 5. Initialize user config (~/.config/npu-screen-recall/config.toml)
-cargo run --bin recall -- init-config
+# 5. Install release binaries, models, config, and systemd --user service
+./scripts/install_user.sh
+systemctl --user enable --now recalld.service
 
 # 6. Search indexed history
-cargo run --bin recall -- search "sorgu" --app firefox --since 7d
+recall search "sorgu" --app firefox --since 7d
 ```
