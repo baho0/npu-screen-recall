@@ -256,12 +256,19 @@ async fn main() -> Result<()> {
     let mut debounce_armed = false;
     let mut last_dhash_by_app: HashMap<String, u64> = HashMap::new();
 
-    info!("recalld event loop running (Ctrl+C to stop)");
+    info!("recalld event loop running (SIGINT/SIGTERM to stop)");
+
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
-                info!("Shutdown signal received; flushing pending captures...");
+                info!("SIGINT received; flushing pending captures...");
+                break;
+            }
+            _ = sigterm.recv() => {
+                info!("SIGTERM received; flushing pending captures...");
                 break;
             }
             maybe_win = win_rx.recv() => {
@@ -336,6 +343,14 @@ async fn main() -> Result<()> {
                 };
 
                 let curr_dhash = compute_dhash_rgb(&img);
+                info!(
+                    app_id = %win.app_id,
+                    title = %win.title,
+                    width = img.width(),
+                    height = img.height(),
+                    dhash = format!("{curr_dhash:016x}"),
+                    "Captured active window ROI"
+                );
                 if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
                     if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
                         debug!(app_id = %win.app_id, "Visually identical frame (dhash); skipping OCR");

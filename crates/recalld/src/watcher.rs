@@ -246,37 +246,51 @@ struct KwinWindowReceiver {
     tx: mpsc::Sender<WindowInfo>,
 }
 
+#[derive(serde::Deserialize)]
+struct KwinPayload {
+    app_id: String,
+    title: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    window_id: String,
+}
+
 #[zbus::interface(name = "io.npu_screen_recall.WindowEvents")]
 impl KwinWindowReceiver {
-    #[allow(clippy::too_many_arguments)]
-    async fn active_window_changed(
-        &self,
-        app_id: String,
-        title: String,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-        window_id: String,
-    ) {
-        let geometry = if width > 0 && height > 0 {
+    async fn active_window_changed(&self, payload: String) {
+        let parsed: KwinPayload = match serde_json::from_str(&payload) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(error = %e, payload, "Failed to parse KWin window event JSON");
+                return;
+            }
+        };
+        let geometry = if parsed.width > 0 && parsed.height > 0 {
             Some(WindowGeometry {
-                x,
-                y,
-                width,
-                height,
+                x: parsed.x,
+                y: parsed.y,
+                width: parsed.width,
+                height: parsed.height,
             })
         } else {
             None
         };
+        debug!(
+            app_id = %parsed.app_id,
+            title = %parsed.title,
+            ?geometry,
+            "Received KWin active window event"
+        );
         let info = WindowInfo {
-            app_id,
-            title,
+            app_id: parsed.app_id,
+            title: parsed.title,
             geometry,
-            window_id: if window_id.is_empty() {
+            window_id: if parsed.window_id.is_empty() {
                 None
             } else {
-                Some(window_id)
+                Some(parsed.window_id)
             },
         };
         let _ = self.tx.send(info).await;
@@ -284,29 +298,30 @@ impl KwinWindowReceiver {
 }
 
 /// KWin 6 JavaScript snippet: connects directly to `workspace.windowActivated` and
-/// active window `captionChanged` signals, pushing events via `callDBus` — zero polling!
+/// active window `captionChanged` signals, pushing a single JSON string via `callDBus`
+/// (avoids QtDBus/QJSEngine numeric signature mismatches) — zero polling!
 const KWIN_SCRIPT_JS: &str = r#"
-let currentWin = null;
-let captionHandler = null;
+var currentWin = null;
+var captionHandler = null;
 
 function emitWindow(w) {
     if (!w) return;
-    const appId = String(w.desktopFileName || w.resourceClass || w.resourceName || "");
-    const title = String(w.caption || "");
-    const g = w.frameGeometry || { x: 0, y: 0, width: 0, height: 0 };
-    const wid = String(w.internalId || "");
+    var g = w.frameGeometry || { x: 0, y: 0, width: 0, height: 0 };
+    var payload = JSON.stringify({
+        app_id: String(w.desktopFileName || w.resourceClass || w.resourceName || ""),
+        title: String(w.caption || ""),
+        x: Math.round(g.x || 0),
+        y: Math.round(g.y || 0),
+        width: Math.max(0, Math.round(g.width || 0)),
+        height: Math.max(0, Math.round(g.height || 0)),
+        window_id: String(w.internalId || "")
+    });
     callDBus(
         "io.npu_screen_recall.Daemon",
         "/WindowEvents",
         "io.npu_screen_recall.WindowEvents",
         "ActiveWindowChanged",
-        appId,
-        title,
-        Math.round(g.x || 0),
-        Math.round(g.y || 0),
-        Math.max(0, Math.round(g.width || 0)),
-        Math.max(0, Math.round(g.height || 0)),
-        wid
+        payload
     );
 }
 
