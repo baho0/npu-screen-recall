@@ -182,7 +182,7 @@ impl Storage {
         let fts_expr = build_fts_query(query_trimmed);
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.timestamp, c.app_id, c.window_title, c.ocr_text,
-                    snippet(captures_fts, 1, '[', ']', '...', 18) AS snip,
+                    snippet(captures_fts, -1, '[', ']', '...', 18) AS snip,
                     bm25(captures_fts, 2.0, 1.0) AS rank
              FROM captures_fts
              JOIN captures c ON c.id = captures_fts.rowid
@@ -199,7 +199,7 @@ impl Storage {
             |r| {
                 let title: Option<String> = r.get(3)?;
                 let ocr_text: Option<String> = r.get(4)?;
-                let raw_snip: String = r.get(5)?;
+                let raw_snip: String = r.get::<_, Option<String>>(5)?.unwrap_or_default();
                 let snippet = if raw_snip.trim().is_empty() {
                     title.clone().unwrap_or_default()
                 } else {
@@ -486,5 +486,27 @@ mod tests {
         let stats = storage.stats().expect("stats");
         assert_eq!(stats.total_captures, 1);
         assert_eq!(stats.distinct_apps, 1);
+
+        // Metadata-only record (ocr_text = None, e.g. blacklisted IDE/terminal) must be searchable by title
+        storage
+            .insert_one(&CaptureRecord {
+                timestamp: 1_700_000_300,
+                app_id: "org.kde.konsole".into(),
+                window_title: Some("npu-screen-recall — Konsole".into()),
+                ocr_text: None,
+                simhash: None,
+                image_path: None,
+                embedding: None,
+            })
+            .expect("insert metadata-only");
+
+        let meta_hits = storage
+            .search(&SearchQuery {
+                query: "konsole".into(),
+                ..Default::default()
+            })
+            .expect("metadata-only title search");
+        assert_eq!(meta_hits.len(), 1);
+        assert!(meta_hits[0].snippet.contains("Konsole"));
     }
 }
