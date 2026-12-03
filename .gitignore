@@ -6,5 +6,6 @@
 *.db-shm
 models/*.onnx
 models/*.txt
+models/ort/
 models/vaip_cache/
 .env

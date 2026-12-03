@@ -12,15 +12,21 @@ Lightweight, event-driven Wayland screen recall & OCR indexer running natively o
 ## Quick Start
 
 ```bash
-# Build & test
+# 1. Download PP-OCRv4 det + Latin (Turkish) rec models & local ONNX Runtime
+./scripts/download_models.sh --with-ort
+
+# 2. Build & test
 cargo test
 
-# Inspect local NPU / ONNX Runtime environment
+# 3. Inspect local NPU / ONNX Runtime environment
 cargo run --bin recalld -- --check
 
-# Initialize user config (~/.config/npu-screen-recall/config.toml)
+# 4. Verify Turkish OCR + heuristic code filter on a screenshot
+cargo run --bin recall -- ocr-test screenshot.png --filter-code
+
+# 5. Initialize user config (~/.config/npu-screen-recall/config.toml)
 cargo run --bin recall -- init-config
 
-# Search indexed history
+# 6. Search indexed history
 cargo run --bin recall -- search "sorgu" --app firefox --since 7d
 ```
