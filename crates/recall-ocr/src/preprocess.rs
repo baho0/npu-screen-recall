@@ -252,18 +252,41 @@ pub fn extract_text_boxes(
         }
     }
 
-    // Sort in reading order: top-to-bottom (grouping boxes on roughly the same line),
-    // then left-to-right.
-    boxes.sort_by(|a, b| {
-        let line_tol = (a.height.min(b.height) / 2).max(6);
-        if a.y.abs_diff(b.y) <= line_tol {
-            a.x.cmp(&b.x)
-        } else {
-            a.y.cmp(&b.y)
-        }
-    });
+    // Sort in reading order using strictly transitive total-order sorts:
+    // 1) Sort all boxes strictly by (y, x)
+    // 2) Cluster consecutive boxes into horizontal lines
+    // 3) Sort each line strictly by (x, y)
+    boxes.sort_by_key(|b| (b.y, b.x));
 
-    boxes
+    let mut ordered = Vec::with_capacity(boxes.len());
+    let mut line: Vec<TextBox> = Vec::new();
+    let mut line_anchor_y: u32 = 0;
+    let mut line_anchor_h: u32 = 0;
+
+    for b in boxes {
+        if line.is_empty() {
+            line_anchor_y = b.y;
+            line_anchor_h = b.height;
+            line.push(b);
+            continue;
+        }
+        let tol = (line_anchor_h.min(b.height) / 2).max(6);
+        if b.y.saturating_sub(line_anchor_y) <= tol {
+            line.push(b);
+        } else {
+            line.sort_by_key(|item| (item.x, item.y));
+            ordered.append(&mut line);
+            line_anchor_y = b.y;
+            line_anchor_h = b.height;
+            line.push(b);
+        }
+    }
+    if !line.is_empty() {
+        line.sort_by_key(|item| (item.x, item.y));
+        ordered.append(&mut line);
+    }
+
+    ordered
 }
 
 /// Crops a `TextBox` safely from an `RgbImage`.
@@ -376,5 +399,30 @@ mod tests {
         let (decoded, conf) = decode_ctc(&probs, seq.len(), num_classes, &charset);
         assert_eq!(decoded, "şifre");
         assert!(conf > 0.9);
+    }
+
+    #[test]
+    fn reading_order_sort_handles_dense_staggered_boxes_without_panic() {
+        let meta = DetScaleMeta {
+            orig_width: 400,
+            orig_height: 200,
+            resized_width: 400,
+            resized_height: 200,
+            target_width: 400,
+            target_height: 200,
+        };
+        let mut prob_map = vec![0.0f32; 400 * 200];
+        // Place 24 staggered small blobs that previously violated transitivity in sort_by
+        for i in 0..24 {
+            let x0 = (i % 6) * 60 + 5;
+            let y0 = (i / 6) * 35 + (i % 5) * 3;
+            for y in y0..(y0 + 8) {
+                for x in x0..(x0 + 20) {
+                    prob_map[y * 400 + x] = 0.9;
+                }
+            }
+        }
+        let boxes = extract_text_boxes(&prob_map, 400, 200, &meta, 0.3, 0.5);
+        assert_eq!(boxes.len(), 24);
     }
 }
