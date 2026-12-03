@@ -143,7 +143,7 @@ enum Commands {
         since: Option<String>,
 
         /// Maximum number of retrieved screen records to pass to the NPU LLM
-        #[arg(short = 'n', long, default_value_t = 5)]
+        #[arg(short = 'n', long, default_value_t = 3)]
         limit: usize,
 
         /// FastFlowLM model tag (defaults to flm.chat_model in config)
@@ -441,21 +441,28 @@ fn main() -> Result<()> {
             let raw_keywords = extract_raw_keywords(&question_text);
             let search_terms = query.unwrap_or_else(|| build_turkish_fts_terms(&raw_keywords));
 
-            // 1) Prioritize OCR-bearing captures matching FTS5 keywords
+            // 1) Prioritize OCR-bearing captures matching FTS5 keywords (excluding blacklisted apps
+            //    such as legacy plasmashell desktop-icon captures unless explicitly requested via --app)
+            let fetch_limit = limit.saturating_mul(3).max(6);
             let mut hits = if !search_terms.is_empty() {
-                storage.search(&SearchQuery {
-                    query: search_terms.clone(),
-                    app_id: app.clone(),
-                    since_ts,
-                    until_ts: None,
-                    limit,
-                    ocr_only: true,
-                })?
+                storage
+                    .search(&SearchQuery {
+                        query: search_terms.clone(),
+                        app_id: app.clone(),
+                        since_ts,
+                        until_ts: None,
+                        limit: fetch_limit,
+                        ocr_only: true,
+                    })?
+                    .into_iter()
+                    .filter(|h| app.is_some() || !cfg.is_app_blacklisted(&h.app_id))
+                    .take(limit)
+                    .collect()
             } else {
                 Vec::new()
             };
 
-            // 2) Supplement with most recent OCR-bearing captures (skipping empty Konsole/IDE rows)
+            // 2) Supplement with most recent OCR-bearing captures (skipping empty Konsole/IDE/panel rows)
             //    so general or paraphrased questions still receive real screen content.
             if hits.len() < limit {
                 let recent_ocr = storage.search(&SearchQuery {
@@ -463,12 +470,15 @@ fn main() -> Result<()> {
                     app_id: app.clone(),
                     since_ts,
                     until_ts: None,
-                    limit,
+                    limit: fetch_limit,
                     ocr_only: true,
                 })?;
                 for r in recent_ocr {
                     if hits.len() >= limit {
                         break;
+                    }
+                    if app.is_none() && cfg.is_app_blacklisted(&r.app_id) {
+                        continue;
                     }
                     if !hits.iter().any(|existing| existing.id == r.id) {
                         hits.push(r);
@@ -493,18 +503,18 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            // Build keyword-centered context slices (up to 1800 chars/record, ~7500 chars total)
-            // so Brave/browser bookmarks & sidebars don't crowd out the actual page content.
-            const MAX_TOTAL_CHARS: usize = 7500;
-            let per_record_budget = (MAX_TOTAL_CHARS / hits.len().max(1)).clamp(900, 1800);
+            // Build keyword-centered, UI-denoised context slices (up to 1800 chars/record, ~4800 chars total)
+            // so browser tab-bars/sidebars don't dilute small NPU models' attention.
+            const MAX_TOTAL_CHARS: usize = 4800;
+            let per_record_budget = (MAX_TOTAL_CHARS / hits.len().max(1)).clamp(1000, 2200);
             let mut context_block = String::new();
             let mut apps_seen: Vec<String> = Vec::new();
 
             for (i, h) in hits.iter().enumerate() {
                 let ts = format_local_ts(h.timestamp);
                 let title = h.window_title.as_deref().unwrap_or("-");
-                let full_body = h.ocr_text.as_deref().unwrap_or(&h.snippet);
-                let focused = slice_relevant_window(full_body, &raw_keywords, per_record_budget);
+                let full_body = clean_ui_noise(h.ocr_text.as_deref().unwrap_or(&h.snippet));
+                let focused = slice_relevant_window(&full_body, &raw_keywords, per_record_budget);
                 if !apps_seen.contains(&h.app_id) {
                     apps_seen.push(h.app_id.clone());
                 }
@@ -526,7 +536,10 @@ fn main() -> Result<()> {
             }
 
             let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
-            let model_tag = model.unwrap_or_else(|| cfg.flm.chat_model.clone());
+            let model_tag = model
+                .unwrap_or_else(|| cfg.flm.chat_model.clone())
+                .trim()
+                .to_lowercase();
             let base_client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
             let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
 
@@ -536,12 +549,13 @@ fn main() -> Result<()> {
             let (client, guard) =
                 base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?;
 
-            let system_prompt = "Sen AMD XDNA NPU üzerinde çalışan yerel bir ekran hatırlama asistanısın. \
-Verilen bağlam kullanıcının ekranından alınmış ham OCR metinleridir (tarayıcı sekmeleri, yan menüler ve ı/i, ş/s gibi ufak OCR harf hataları içerebilir). \
-Tüm kayıtları dikkatlice oku, arayüz gürültüsünü yoksay ve YALNIZCA kayıtlardaki bilgilere dayanarak kullanıcının sorusunu sorulduğu dilde (soru Türkçe ise yalnızca Türkçe) kısa ve net yanıtla. \
-İlgiliyse tarih/saat ve uygulama adını belirt. Kayıtlarda gerçekten ilgili hiçbir bilgi yoksa bunu açıkça söyle.";
+            let system_prompt = "Sen Türkçe bir ekran hafızası asistanısın. \
+Verilen ekran OCR kayıtlarındaki gerçek bilgilere dayanarak kullanıcının sorusunu madde madde, eksiksiz ve doğrudan Türkçe yanıtla. \
+Sadece kayıtlarda geçen bilgileri kullan, uydurma yapma ve bu talimatı asla tekrarlama. \
+OCR çıktısında yan yana kart satırları bölünmüş veya ufak harf hataları (ı/i, ş/s) olabilir; dikkatlice birleştirerek oku. \
+İlgili kayıtın tarih/saat ve başlığını da kısaca belirt.";
             let user_prompt = format!(
-                "Screen Recall Context:\n{context_block}\nUser Question: {question_text}"
+                "Kayıtlar:\n{context_block}\nSoru: {question_text}"
             );
 
             let answer = client.chat_completion(&model_tag, system_prompt, &user_prompt)?;
@@ -572,12 +586,14 @@ fn fold_turkish_ascii(s: &str) -> String {
 
 fn extract_raw_keywords(question: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
-        "ne", "nedir", "neydi", "nasil", "nerede", "kim", "kime", "hangi", "kac", "kacta", "mi",
-        "mu", "ve", "ile", "bir", "bu", "su", "da", "de", "icin", "dun", "bugun", "once", "son",
-        "saat", "sey", "var", "vardi", "yazdi", "yazmis", "baktim", "gordum", "okudum", "yaptim",
-        "hakkinda", "olan", "olarak", "bana", "benim", "soyle", "bul", "ozetle", "neler", "nelerdi",
-        "neye", "what", "where", "when", "who", "how", "the", "was", "were", "about", "from",
-        "with", "that", "this", "have", "did", "today", "yesterday", "recent", "screen",
+        "ne", "nedir", "neydi", "nasil", "nerede", "kim", "kime", "hangi", "hangisi", "hangileri",
+        "kac", "kacta", "mi", "mu", "ve", "ile", "bir", "bu", "su", "da", "de", "icin", "dun",
+        "bugun", "once", "son", "saat", "sey", "var", "vardi", "yazdi", "yazmis", "baktim",
+        "gordum", "okudum", "okumustum", "yaptim", "hakkinda", "olan", "olarak", "bana", "benim",
+        "soyle", "bul", "ozetle", "neler", "nelerdi", "neye", "anlatan", "anlatiyor", "dokuman",
+        "belge", "sayfa", "ekran", "bunlar", "bunlardan", "onlar", "onlardan", "dosya", "what",
+        "where", "when", "who", "how", "the", "was", "were", "about", "from", "with", "that",
+        "this", "have", "did", "today", "yesterday", "recent", "screen",
     ];
     let mut out = Vec::new();
     for raw in question.split(|c: char| !c.is_alphanumeric()) {
@@ -592,11 +608,24 @@ fn extract_raw_keywords(question: &str) -> Vec<String> {
         if !out.contains(&lower) {
             out.push(lower);
         }
-        if out.len() >= 6 {
+        if out.len() >= 12 {
             break;
         }
     }
     out
+}
+
+/// Removes tiny OCR browser chrome / icon artifacts (e.g. `< > C`, `* ≡`, 1-2 char fragments)
+/// before sending captured text into an LLM prompt.
+fn clean_ui_noise(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| {
+            let alnum = line.chars().filter(|c| c.is_alphanumeric()).count();
+            alnum >= 3 || line.chars().all(|c| c.is_ascii_digit()) && !line.is_empty()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Builds an FTS5 OR query with lightweight Turkish suffix-stem prefixes so agglutinative

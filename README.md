@@ -31,11 +31,11 @@ systemctl --user enable --now recalld.service
 # 6. Check AMD XDNA 2 NPU / XRT / FastFlowLM stack status
 recall npu-status
 
-# 7. Search indexed history or ask local NPU LLM (on-demand gemma3:1b — 0 MB idle RAM)
+# 7. Search indexed history or ask local NPU LLM (on-demand qwen3.5:4b — 0 MB idle RAM)
 recall search "sorgu" --app firefox --since 7d
 recall ask "Dün okuduğum raporda pil ömrü ne kadardı?"
 
-# Optional: use larger model or multimodal NPU VLM OCR (auto-starts & unloads on demand)
-recall ask "Son 3 gündeki notları özetle" --model qwen3.5:4b --since 3d
+# Optional: use ultra-light model or multimodal NPU VLM OCR (auto-starts & unloads on demand)
+recall ask "Son 3 gündeki notları özetle" --model gemma3:1b --since 3d
 recall ocr-test screenshot.png --vlm
 ```
