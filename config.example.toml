@@ -9,7 +9,7 @@
 retention_days = 30
 
 # Toplu yazma (batch) aralığı (saniye) — SSD yazma aşınmasını azaltır
-batch_flush_secs = 45
+batch_flush_secs = 15
 
 # Bellekte tutulacak maksimum tampon kayıt sayısı (dolduğunda hemen yazar)
 batch_max_records = 32

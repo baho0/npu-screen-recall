@@ -44,6 +44,8 @@ pub struct SearchQuery {
     pub since_ts: Option<i64>,
     pub until_ts: Option<i64>,
     pub limit: usize,
+    /// When true, restricts results to records that have non-empty OCR text.
+    pub ocr_only: bool,
 }
 
 /// A search hit returned from SQLite FTS5.

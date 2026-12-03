@@ -61,7 +61,7 @@ impl Default for GeneralConfig {
         Self {
             db_path: None,
             retention_days: 30,
-            batch_flush_secs: 45,
+            batch_flush_secs: 15,
             batch_max_records: 32,
         }
     }
@@ -330,7 +330,7 @@ mod tests {
         let example_path = manifest_dir.join("../../config.example.toml");
         let cfg = Config::load(&example_path).expect("config.example.toml should parse");
         assert_eq!(cfg.watcher.debounce_ms, 2500);
-        assert_eq!(cfg.general.batch_flush_secs, 45);
+        assert_eq!(cfg.general.batch_flush_secs, 15);
         assert!(cfg.is_app_blacklisted("org.kde.konsole"));
         assert!(cfg.is_app_blacklisted("Alacritty"));
         assert!(!cfg.is_app_blacklisted("firefox"));

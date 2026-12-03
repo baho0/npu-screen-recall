@@ -170,13 +170,13 @@ impl Storage {
     }
 
     /// Full-text search using SQLite FTS5 (`unicode61 remove_diacritics 2`) with optional
-    /// app_id and timestamp range filters.
+    /// app_id, timestamp range, and `ocr_only` filters.
     pub fn search(&self, q: &SearchQuery) -> Result<Vec<SearchResult>> {
         let limit = if q.limit == 0 { 20 } else { q.limit } as i64;
         let query_trimmed = q.query.trim();
 
         if query_trimmed.is_empty() {
-            return self.list_recent(q.app_id.as_deref(), q.since_ts, q.until_ts, limit);
+            return self.list_recent(q.app_id.as_deref(), q.since_ts, q.until_ts, limit, q.ocr_only);
         }
 
         let fts_expr = build_fts_query(query_trimmed);
@@ -190,12 +190,14 @@ impl Storage {
                AND (?2 IS NULL OR LOWER(c.app_id) LIKE '%' || LOWER(?2) || '%')
                AND (?3 IS NULL OR c.timestamp >= ?3)
                AND (?4 IS NULL OR c.timestamp <= ?4)
+               AND (?5 = 0 OR (c.ocr_text IS NOT NULL AND LENGTH(TRIM(c.ocr_text)) > 0))
              ORDER BY rank ASC, c.timestamp DESC
-             LIMIT ?5",
+             LIMIT ?6",
         )?;
 
+        let ocr_flag: i64 = if q.ocr_only { 1 } else { 0 };
         let rows = stmt.query_map(
-            params![fts_expr, q.app_id, q.since_ts, q.until_ts, limit],
+            params![fts_expr, q.app_id, q.since_ts, q.until_ts, ocr_flag, limit],
             |r| {
                 let title: Option<String> = r.get(3)?;
                 let ocr_text: Option<String> = r.get(4)?;
@@ -230,6 +232,7 @@ impl Storage {
         since_ts: Option<i64>,
         until_ts: Option<i64>,
         limit: i64,
+        ocr_only: bool,
     ) -> Result<Vec<SearchResult>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, timestamp, app_id, window_title, ocr_text
@@ -237,11 +240,13 @@ impl Storage {
              WHERE (?1 IS NULL OR LOWER(app_id) LIKE '%' || LOWER(?1) || '%')
                AND (?2 IS NULL OR timestamp >= ?2)
                AND (?3 IS NULL OR timestamp <= ?3)
+               AND (?4 = 0 OR (ocr_text IS NOT NULL AND LENGTH(TRIM(ocr_text)) > 0))
              ORDER BY timestamp DESC, id DESC
-             LIMIT ?4",
+             LIMIT ?5",
         )?;
 
-        let rows = stmt.query_map(params![app_id, since_ts, until_ts, limit], |r| {
+        let ocr_flag: i64 = if ocr_only { 1 } else { 0 };
+        let rows = stmt.query_map(params![app_id, since_ts, until_ts, ocr_flag, limit], |r| {
             let title: Option<String> = r.get(3)?;
             let ocr_text: Option<String> = r.get(4)?;
             let snippet = ocr_text
@@ -457,6 +462,7 @@ mod tests {
                 since_ts: Some(1_700_000_000),
                 until_ts: None,
                 limit: 10,
+                ocr_only: false,
             })
             .expect("fts search");
         assert_eq!(hits.len(), 1);
@@ -508,5 +514,17 @@ mod tests {
             .expect("metadata-only title search");
         assert_eq!(meta_hits.len(), 1);
         assert!(meta_hits[0].snippet.contains("Konsole"));
+
+        // ocr_only=true must skip metadata-only rows (e.g. konsole) and return OCR-bearing rows
+        let ocr_recent = storage
+            .search(&SearchQuery {
+                query: String::new(),
+                ocr_only: true,
+                limit: 5,
+                ..Default::default()
+            })
+            .expect("ocr_only recent");
+        assert_eq!(ocr_recent.len(), 1);
+        assert_eq!(ocr_recent[0].app_id, "obsidian");
     }
 }
