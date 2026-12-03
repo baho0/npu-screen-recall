@@ -143,7 +143,7 @@ enum Commands {
         since: Option<String>,
 
         /// Maximum number of retrieved screen records to pass to the NPU LLM
-        #[arg(short = 'n', long, default_value_t = 8)]
+        #[arg(short = 'n', long, default_value_t = 5)]
         limit: usize,
 
         /// FastFlowLM model tag (defaults to flm.chat_model in config)
@@ -157,6 +157,10 @@ enum Commands {
         /// Disable automatic on-demand `flm serve` launch (require already-running server)
         #[arg(long)]
         no_on_demand: bool,
+
+        /// Print the retrieved screen context sent to the LLM (to stderr) for debugging
+        #[arg(long)]
+        show_context: bool,
     },
 }
 
@@ -202,6 +206,7 @@ fn main() -> Result<()> {
                 since_ts,
                 until_ts,
                 limit,
+                ocr_only: false,
             })?;
 
             if json {
@@ -238,6 +243,7 @@ fn main() -> Result<()> {
                 since_ts: None,
                 until_ts: None,
                 limit,
+                ocr_only: false,
             })?;
 
             if json {
@@ -422,6 +428,7 @@ fn main() -> Result<()> {
             model,
             flm_url,
             no_on_demand,
+            show_context,
         } => {
             let question_text = question.join(" ").trim().to_string();
             if question_text.is_empty() {
@@ -431,7 +438,10 @@ fn main() -> Result<()> {
             let now = Utc::now().timestamp();
             let since_ts = since.as_deref().map(|s| parse_time_spec(s, now)).transpose()?;
 
-            let search_terms = query.unwrap_or_else(|| extract_search_keywords(&question_text));
+            let raw_keywords = extract_raw_keywords(&question_text);
+            let search_terms = query.unwrap_or_else(|| build_turkish_fts_terms(&raw_keywords));
+
+            // 1) Prioritize OCR-bearing captures matching FTS5 keywords
             let mut hits = if !search_terms.is_empty() {
                 storage.search(&SearchQuery {
                     query: search_terms.clone(),
@@ -439,12 +449,34 @@ fn main() -> Result<()> {
                     since_ts,
                     until_ts: None,
                     limit,
+                    ocr_only: true,
                 })?
             } else {
                 Vec::new()
             };
 
-            // Fallback to most recent entries if keyword FTS query returned no hits
+            // 2) Supplement with most recent OCR-bearing captures (skipping empty Konsole/IDE rows)
+            //    so general or paraphrased questions still receive real screen content.
+            if hits.len() < limit {
+                let recent_ocr = storage.search(&SearchQuery {
+                    query: String::new(),
+                    app_id: app.clone(),
+                    since_ts,
+                    until_ts: None,
+                    limit,
+                    ocr_only: true,
+                })?;
+                for r in recent_ocr {
+                    if hits.len() >= limit {
+                        break;
+                    }
+                    if !hits.iter().any(|existing| existing.id == r.id) {
+                        hits.push(r);
+                    }
+                }
+            }
+
+            // 3) Final fallback if the DB has only metadata-only captures so far
             if hits.is_empty() {
                 hits = storage.search(&SearchQuery {
                     query: String::new(),
@@ -452,6 +484,7 @@ fn main() -> Result<()> {
                     since_ts,
                     until_ts: None,
                     limit,
+                    ocr_only: false,
                 })?;
             }
 
@@ -460,22 +493,36 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
+            // Build keyword-centered context slices (up to 1800 chars/record, ~7500 chars total)
+            // so Brave/browser bookmarks & sidebars don't crowd out the actual page content.
+            const MAX_TOTAL_CHARS: usize = 7500;
+            let per_record_budget = (MAX_TOTAL_CHARS / hits.len().max(1)).clamp(900, 1800);
             let mut context_block = String::new();
+            let mut apps_seen: Vec<String> = Vec::new();
+
             for (i, h) in hits.iter().enumerate() {
                 let ts = format_local_ts(h.timestamp);
                 let title = h.window_title.as_deref().unwrap_or("-");
-                let body = h
-                    .ocr_text
-                    .as_deref()
-                    .unwrap_or(&h.snippet)
-                    .chars()
-                    .take(600)
-                    .collect::<String>();
+                let full_body = h.ocr_text.as_deref().unwrap_or(&h.snippet);
+                let focused = slice_relevant_window(full_body, &raw_keywords, per_record_budget);
+                if !apps_seen.contains(&h.app_id) {
+                    apps_seen.push(h.app_id.clone());
+                }
                 context_block.push_str(&format!(
-                    "[{idx}] {ts} | app={app} | title={title}\n{body}\n\n",
+                    "[{idx}] {ts} | app={app} | title={title}\n{focused}\n\n",
                     idx = i + 1,
                     app = h.app_id
                 ));
+            }
+
+            eprintln!(
+                "[recall] Retrieved {} record(s) (apps: {}, {} chars)",
+                hits.len(),
+                apps_seen.join(", "),
+                context_block.chars().count()
+            );
+            if show_context {
+                eprintln!("--- RETRIEVED CONTEXT ---\n{context_block}-------------------------");
             }
 
             let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
@@ -489,7 +536,10 @@ fn main() -> Result<()> {
             let (client, guard) =
                 base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?;
 
-            let system_prompt = "You are a private local screen-recall assistant running on AMD XDNA NPU. Answer the user's question concisely in the same language as the question using ONLY the provided screen capture records. Cite timestamps and app names when relevant. If the answer is not in the records, say so clearly.";
+            let system_prompt = "Sen AMD XDNA NPU üzerinde çalışan yerel bir ekran hatırlama asistanısın. \
+Verilen bağlam kullanıcının ekranından alınmış ham OCR metinleridir (tarayıcı sekmeleri, yan menüler ve ı/i, ş/s gibi ufak OCR harf hataları içerebilir). \
+Tüm kayıtları dikkatlice oku, arayüz gürültüsünü yoksay ve YALNIZCA kayıtlardaki bilgilere dayanarak kullanıcının sorusunu sorulduğu dilde (soru Türkçe ise yalnızca Türkçe) kısa ve net yanıtla. \
+İlgiliyse tarih/saat ve uygulama adını belirt. Kayıtlarda gerçekten ilgili hiçbir bilgi yoksa bunu açıkça söyle.";
             let user_prompt = format!(
                 "Screen Recall Context:\n{context_block}\nUser Question: {question_text}"
             );
@@ -509,28 +559,131 @@ fn main() -> Result<()> {
     }
 }
 
-fn extract_search_keywords(question: &str) -> String {
+fn fold_turkish_ascii(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ı', "i")
+        .replace('İ', "i")
+        .replace('ş', "s")
+        .replace('ğ', "g")
+        .replace('ü', "u")
+        .replace('ö', "o")
+        .replace('ç', "c")
+}
+
+fn extract_raw_keywords(question: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
-        "ne", "nedir", "neydi", "nasil", "nasıl", "nerede", "kim", "hangi", "kac", "kaç", "mi",
-        "mı", "mu", "mü", "ve", "ile", "bir", "bu", "su", "şu", "da", "de", "icin", "için",
-        "dün", "bugün", "dun", "bugun", "what", "where", "when", "who", "how", "the", "was",
-        "were", "about", "from", "with", "that", "this", "have", "did",
+        "ne", "nedir", "neydi", "nasil", "nerede", "kim", "kime", "hangi", "kac", "kacta", "mi",
+        "mu", "ve", "ile", "bir", "bu", "su", "da", "de", "icin", "dun", "bugun", "once", "son",
+        "saat", "sey", "var", "vardi", "yazdi", "yazmis", "baktim", "gordum", "okudum", "yaptim",
+        "hakkinda", "olan", "olarak", "bana", "benim", "soyle", "bul", "ozetle", "neler", "nelerdi",
+        "neye", "what", "where", "when", "who", "how", "the", "was", "were", "about", "from",
+        "with", "that", "this", "have", "did", "today", "yesterday", "recent", "screen",
     ];
-    let terms: Vec<String> = question
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3)
-        .map(|w| w.to_lowercase())
-        .filter(|w| !STOPWORDS.contains(&w.as_str()))
-        .take(5)
+    let mut out = Vec::new();
+    for raw in question.split(|c: char| !c.is_alphanumeric()) {
+        if raw.chars().count() < 3 {
+            continue;
+        }
+        let lower = raw.to_lowercase();
+        let folded = fold_turkish_ascii(&lower);
+        if STOPWORDS.contains(&folded.as_str()) {
+            continue;
+        }
+        if !out.contains(&lower) {
+            out.push(lower);
+        }
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
+/// Builds an FTS5 OR query with lightweight Turkish suffix-stem prefixes so agglutinative
+/// forms like `raporunda`, `faturayı`, `tarayıcıda` match root words in SQLite FTS5.
+fn build_turkish_fts_terms(keywords: &[String]) -> String {
+    let mut terms = Vec::new();
+    for kw in keywords {
+        let norm = kw.replace('ı', "i").replace('İ', "i");
+        let full = format!("\"{}\"*", norm.replace('"', "\"\""));
+        if !terms.contains(&full) {
+            terms.push(full);
+        }
+        let chars: Vec<char> = norm.chars().collect();
+        if chars.len() >= 6 {
+            // Add stem prefix trimming common 2-3 char Turkish case/possessive suffixes
+            let stem_len = (chars.len().saturating_sub(3)).max(4);
+            let stem: String = chars[..stem_len].iter().collect();
+            let stem_term = format!("\"{}\"*", stem.replace('"', "\"\""));
+            if !terms.contains(&stem_term) {
+                terms.push(stem_term);
+            }
+        }
+    }
+    terms.join(" OR ")
+}
+
+/// Extracts up to `budget_chars` from `text`, centered around the best keyword match
+/// so browser toolbars/sidebars at the top of a screenshot don't hide the actual content.
+fn slice_relevant_window(text: &str, keywords: &[String], budget_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= budget_chars {
+        return text.to_string();
+    }
+
+    // Score each line by how many folded question keywords (or their 4-char stems) match
+    let folded_stems: Vec<String> = keywords
+        .iter()
+        .map(|k| {
+            let f = fold_turkish_ascii(k);
+            let fc: Vec<char> = f.chars().collect();
+            if fc.len() >= 6 {
+                fc[..fc.len().saturating_sub(2).max(4)].iter().collect()
+            } else {
+                f
+            }
+        })
         .collect();
-    if terms.is_empty() {
-        String::new()
+
+    let mut best_char_pos: Option<usize> = None;
+    let mut best_score = 0usize;
+    let mut cursor = 0usize;
+
+    for line in text.lines() {
+        let line_chars = line.chars().count();
+        let lf = fold_turkish_ascii(line);
+        let score = folded_stems
+            .iter()
+            .filter(|s| !s.is_empty() && lf.contains(s.as_str()))
+            .count();
+        if score > best_score {
+            best_score = score;
+            best_char_pos = Some(cursor + line_chars / 2);
+        }
+        cursor += line_chars + 1;
+    }
+
+    if let Some(center) = best_char_pos {
+        let half = budget_chars / 2;
+        let start = center.saturating_sub(half).min(chars.len() - budget_chars);
+        let end = (start + budget_chars).min(chars.len());
+        let mut out = String::new();
+        if start > 0 {
+            out.push_str("...\n");
+        }
+        out.extend(&chars[start..end]);
+        if end < chars.len() {
+            out.push_str("\n...");
+        }
+        out
     } else {
-        terms
-            .into_iter()
-            .map(|t| format!("\"{t}\"*"))
-            .collect::<Vec<_>>()
-            .join(" OR ")
+        // No keyword hit (recent fallback): keep top 35% + bottom 65% (skipping top navbar bloat)
+        let head_len = budget_chars * 35 / 100;
+        let tail_len = budget_chars - head_len;
+        let mut out: String = chars[..head_len].iter().collect();
+        out.push_str("\n...\n");
+        out.extend(&chars[(chars.len() - tail_len)..]);
+        out
     }
 }
 
@@ -604,5 +757,20 @@ mod tests {
         assert_eq!(parse_time_spec("2w", now).unwrap(), now - 14 * 86_400);
         assert!(parse_time_spec("2026-12-01", now).is_ok());
         assert!(parse_time_spec("invalid", now).is_err());
+    }
+
+    #[test]
+    fn turkish_stemming_and_centered_context_window() {
+        let kws = extract_raw_keywords("Faturayı hangi uygulamada gördüm?");
+        let fts = build_turkish_fts_terms(&kws);
+        assert!(fts.contains("\"faturayi\"*"));
+        assert!(fts.contains("\"fatur\"*"));
+
+        let mut noisy = "Bookmark1 Bookmark2 Sidebar Item\n".repeat(40);
+        noisy.push_str("Asıl önemli bilgi: Fatura tutarı 1450 TL olarak ödendi.\n");
+        noisy.push_str(&"Footer link extra noise\n".repeat(20));
+
+        let sliced = slice_relevant_window(&noisy, &kws, 300);
+        assert!(sliced.contains("1450 TL"));
     }
 }
