@@ -255,13 +255,23 @@ async fn main() -> Result<()> {
     });
 
     // Main event loop: debounce window switches -> pre-filter -> ROI capture + dhash -> NPU worker
+    // Plus optional scroll re-check while actively reading a non-blacklisted window.
+    let mut active_window: Option<WindowInfo> = None;
     let mut pending_window: Option<WindowInfo> = None;
     let debounce_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(debounce_sleep);
     let mut debounce_armed = false;
+
+    let recheck_secs = config.watcher.same_window_recheck_secs;
+    let mut recheck_tick = tokio::time::interval(Duration::from_secs(recheck_secs.max(1)));
+    recheck_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     let mut last_dhash_by_app: HashMap<String, u64> = HashMap::new();
 
-    info!("recalld event loop running (SIGINT/SIGTERM to stop)");
+    info!(
+        same_window_recheck_secs = recheck_secs,
+        "recalld event loop running (SIGINT/SIGTERM to stop)"
+    );
 
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -284,6 +294,7 @@ async fn main() -> Result<()> {
                 if win.app_id.is_empty() && win.title.is_empty() {
                     continue;
                 }
+                active_window = Some(win.clone());
                 let state = *power_rx.borrow();
                 if state.should_pause(&config.power) {
                     debug!(app_id = %win.app_id, ?state, "Paused (locked/idle/low-battery); ignoring window event");
@@ -293,6 +304,45 @@ async fn main() -> Result<()> {
                 pending_window = Some(win);
                 debounce_sleep.as_mut().reset(tokio::time::Instant::now() + delay);
                 debounce_armed = true;
+            }
+            _ = recheck_tick.tick(), if recheck_secs > 0 && !debounce_armed => {
+                let Some(win) = active_window.clone() else { continue };
+                let state = *power_rx.borrow();
+                if state.should_pause(&config.power) {
+                    continue;
+                }
+                // Never poll blacklisted apps (IDE/terminals/system panels)
+                if config.is_app_blacklisted(&win.app_id) || config.is_title_blacklisted(&win.title) {
+                    continue;
+                }
+                let cap = Arc::clone(&capturer);
+                let win_clone = win.clone();
+                let img_res = tokio::task::spawn_blocking(move || cap.capture_active_window(&win_clone)).await;
+                let Ok(Ok(img)) = img_res else { continue };
+
+                let curr_dhash = compute_dhash_rgb(&img);
+                if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
+                    if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
+                        continue;
+                    }
+                }
+                last_dhash_by_app.insert(win.app_id.clone(), curr_dhash);
+                info!(
+                    app_id = %win.app_id,
+                    title = %win.title,
+                    width = img.width(),
+                    height = img.height(),
+                    dhash = format!("{curr_dhash:016x}"),
+                    "Captured scrolled/updated active window ROI"
+                );
+                let job = OcrJob {
+                    timestamp: Utc::now().timestamp(),
+                    window: win,
+                    image: img,
+                };
+                if let Err(e) = ocr_tx.try_send(job) {
+                    debug!(error = %e, "OCR queue full (backpressure); skipping scroll frame");
+                }
             }
             _ = &mut debounce_sleep, if debounce_armed => {
                 debounce_armed = false;

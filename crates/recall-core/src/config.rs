@@ -38,7 +38,7 @@ impl Default for FlmConfig {
     fn default() -> Self {
         Self {
             endpoint: "http://127.0.0.1:52625".to_string(),
-            chat_model: "gemma3:1b".to_string(),
+            chat_model: "qwen3.5:4b".to_string(),
             vlm_model: "qwen3.5:4b".to_string(),
             on_demand: true,
             power_mode: "balanced".to_string(),
@@ -83,7 +83,7 @@ impl Default for WatcherConfig {
             compositor: "auto".to_string(),
             debounce_ms: 2500,
             idle_timeout_secs: 60,
-            same_window_recheck_secs: 0,
+            same_window_recheck_secs: 12,
         }
     }
 }
@@ -164,6 +164,8 @@ impl Default for FilterConfig {
                 "keepassxc",
                 "bitwarden",
                 "1password",
+                "plasmashell",
+                "org.freedesktop.impl.portal",
             ]
             .into_iter()
             .map(String::from)

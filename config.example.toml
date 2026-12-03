@@ -24,9 +24,9 @@ debounce_ms = 2500
 # Boşta (idle) kabul edilme süresi (saniye) — aşılınca yakalama durur
 idle_timeout_secs = 60
 
-# Aynı pencerede kalındığında isteğe bağlı yeniden yakalama (0 = sadece olay güdümlü)
-# Plana uygun olarak varsayılan 0 (sıfır polling)
-same_window_recheck_secs = 0
+# Aynı pencerede kalındığında sayfa kaydırma (scroll) yakalama aralığı (saniye, 0 = kapalı)
+# Yalnızca kullanıcı aktifken ve kara listede olmayan pencerelerde çalışır; dhash değişmediyse 0 OCR!
+same_window_recheck_secs = 12
 
 [power]
 # Pil modunda yakalama davranışları
@@ -75,6 +75,8 @@ blacklist_apps = [
     "keepassxc",
     "bitwarden",
     "1password",
+    "plasmashell",
+    "org.freedesktop.impl.portal",
 ]
 
 # Pencere başlığında geçerse OCR'ı atla (gizlilik)
@@ -134,7 +136,7 @@ cpu_threads = 2
 # FastFlowLM (AMD XDNA 2 NPU) yerel OpenAI-uyumlu sunucu ayarları
 # on_demand = true iken sunucu kapalıysa `recall ask` modeli anlık yükler ve bitince boşaltır (boşta 0 MB RAM)
 endpoint = "http://127.0.0.1:52625"
-chat_model = "gemma3:1b"
+chat_model = "qwen3.5:4b"
 vlm_model = "qwen3.5:4b"
 on_demand = true
 power_mode = "balanced"
