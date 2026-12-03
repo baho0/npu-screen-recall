@@ -8,7 +8,7 @@ use recall_core::config::Config;
 use recall_core::storage::Storage;
 use recall_core::SearchQuery;
 use recall_ocr::engine::{OcrEngine, OrtOcrEngine};
-use recall_ocr::NpuEnvironmentStatus;
+use recall_ocr::{FlmClient, FlmVlmOcrEngine, NpuEnvironmentStatus, probe_npu_stack};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -93,10 +93,18 @@ enum Commands {
         force: bool,
     },
 
-    /// Run PP-OCR inference on an image file (Phase 1 verification & benchmark)
+    /// Run OCR inference on an image file (PP-OCR or FastFlowLM XDNA 2 NPU VLM)
     OcrTest {
         /// Path to PNG/JPEG/WebP screenshot to recognize
         image: PathBuf,
+
+        /// Use FastFlowLM XDNA 2 NPU VLM instead of PP-OCR ONNX
+        #[arg(long)]
+        vlm: bool,
+
+        /// Override FastFlowLM model tag for --vlm
+        #[arg(long)]
+        model: Option<String>,
 
         /// Apply heuristic code block filter to recognized text
         #[arg(long)]
@@ -105,6 +113,42 @@ enum Commands {
         /// Output JSON diagnostics including bounding boxes and latency
         #[arg(long)]
         json: bool,
+    },
+
+    /// Inspect AMD XDNA 2 NPU, XRT, FastFlowLM, and ONNX Runtime readiness
+    NpuStatus {
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Ask a natural-language question over your indexed screen history using FastFlowLM (NPU)
+    Ask {
+        /// Question to ask about your recent screen activity
+        question: Vec<String>,
+
+        /// Optional FTS search override (defaults to keywords extracted from question)
+        #[arg(short = 'q', long)]
+        query: Option<String>,
+
+        /// Filter context by application ID
+        #[arg(short, long)]
+        app: Option<String>,
+
+        /// Include context since relative duration (30m, 6h, 7d) or YYYY-MM-DD
+        #[arg(long)]
+        since: Option<String>,
+
+        /// Maximum number of retrieved screen records to pass to the NPU LLM
+        #[arg(short = 'n', long, default_value_t = 8)]
+        limit: usize,
+
+        /// FastFlowLM model tag (defaults to flm.chat_model in config)
+        #[arg(short, long)]
+        model: Option<String>,
+
+        /// FastFlowLM server URL (defaults to http://127.0.0.1:52625)
+        #[arg(long)]
+        flm_url: Option<String>,
     },
 }
 
@@ -248,12 +292,25 @@ fn main() -> Result<()> {
         }
         Commands::OcrTest {
             image,
+            vlm,
+            model,
             filter_code,
             json,
         } => {
             let env_status = NpuEnvironmentStatus::probe(&cfg.ocr);
-            let mut engine =
-                OrtOcrEngine::from_config(&cfg.ocr, &cfg.resolved_vaip_cache_dir())?;
+            let mut engine: Box<dyn OcrEngine> = if vlm {
+                let model_tag = model.unwrap_or_else(|| cfg.flm.vlm_model.clone());
+                Box::new(FlmVlmOcrEngine::new(
+                    cfg.flm.endpoint.clone(),
+                    model_tag,
+                    cfg.flm.timeout_secs,
+                ))
+            } else {
+                Box::new(OrtOcrEngine::from_config(
+                    &cfg.ocr,
+                    &cfg.resolved_vaip_cache_dir(),
+                )?)
+            };
             let img = image::open(&image)
                 .with_context(|| format!("Failed to open image {}", image.display()))?
                 .to_rgb8();
@@ -283,6 +340,162 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::NpuStatus { json } => {
+            let stack = probe_npu_stack();
+            let ort_env = NpuEnvironmentStatus::probe(&cfg.ocr);
+            if json {
+                let payload = serde_json::json!({
+                    "npu_stack": stack,
+                    "ocr_env": ort_env,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+                return Ok(());
+            }
+            println!("AMD XDNA /dev/accel/accel0 : {}", if stack.accel_device_present { "OK" } else { "MISSING" });
+            println!(
+                "XRT (xrt-smi examine)      : {}",
+                if stack.xrt_smi_ok {
+                    format!("OK ({})", stack.xrt_device_name.as_deref().unwrap_or("NPU"))
+                } else {
+                    format!("ERROR ({})", stack.xrt_error.as_deref().unwrap_or("unknown"))
+                }
+            );
+            println!(
+                "FastFlowLM (flm validate)  : {}",
+                if stack.flm_ready {
+                    format!(
+                        "READY (platform={}, fw={})",
+                        stack.flm_platform.as_deref().unwrap_or("?"),
+                        stack.flm_firmware.as_deref().unwrap_or("?")
+                    )
+                } else if stack.flm_installed {
+                    "INSTALLED (not ready)".to_string()
+                } else {
+                    "NOT INSTALLED".to_string()
+                }
+            );
+            if !stack.flm_models.is_empty() {
+                println!("FastFlowLM NPU Models      : {}", stack.flm_models.join(", "));
+            }
+            println!(
+                "ONNX Runtime library       : {}",
+                ort_env
+                    .onnxruntime_dylib_found
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "NOT FOUND".to_string())
+            );
+            println!(
+                "PP-OCR models ready        : {}",
+                if ort_env.models_ready() { "YES" } else { "NO" }
+            );
+            if let Some(action) = &stack.recommended_action {
+                println!("\nRecommended Fix:\n  {action}");
+            }
+            Ok(())
+        }
+        Commands::Ask {
+            question,
+            query,
+            app,
+            since,
+            limit,
+            model,
+            flm_url,
+        } => {
+            let question_text = question.join(" ").trim().to_string();
+            if question_text.is_empty() {
+                bail!("Please provide a question, e.g. `recall ask \"dün okuduğum rapor neydi?\"`");
+            }
+            let storage = Storage::open(&db_path)?;
+            let now = Utc::now().timestamp();
+            let since_ts = since.as_deref().map(|s| parse_time_spec(s, now)).transpose()?;
+
+            let search_terms = query.unwrap_or_else(|| extract_search_keywords(&question_text));
+            let mut hits = if !search_terms.is_empty() {
+                storage.search(&SearchQuery {
+                    query: search_terms.clone(),
+                    app_id: app.clone(),
+                    since_ts,
+                    until_ts: None,
+                    limit,
+                })?
+            } else {
+                Vec::new()
+            };
+
+            // Fallback to most recent entries if keyword FTS query returned no hits
+            if hits.is_empty() {
+                hits = storage.search(&SearchQuery {
+                    query: String::new(),
+                    app_id: app,
+                    since_ts,
+                    until_ts: None,
+                    limit,
+                })?;
+            }
+
+            if hits.is_empty() {
+                println!("No indexed screen recall records found to answer your question.");
+                return Ok(());
+            }
+
+            let mut context_block = String::new();
+            for (i, h) in hits.iter().enumerate() {
+                let ts = format_local_ts(h.timestamp);
+                let title = h.window_title.as_deref().unwrap_or("-");
+                let body = h
+                    .ocr_text
+                    .as_deref()
+                    .unwrap_or(&h.snippet)
+                    .chars()
+                    .take(600)
+                    .collect::<String>();
+                context_block.push_str(&format!(
+                    "[{idx}] {ts} | app={app} | title={title}\n{body}\n\n",
+                    idx = i + 1,
+                    app = h.app_id
+                ));
+            }
+
+            let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
+            let model_tag = model.unwrap_or_else(|| cfg.flm.chat_model.clone());
+            let client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
+
+            let system_prompt = "You are a private local screen-recall assistant running on AMD XDNA NPU. Answer the user's question concisely in the same language as the question using ONLY the provided screen capture records. Cite timestamps and app names when relevant. If the answer is not in the records, say so clearly.";
+            let user_prompt = format!(
+                "Screen Recall Context:\n{context_block}\nUser Question: {question_text}"
+            );
+
+            let answer = client.chat_completion(&model_tag, system_prompt, &user_prompt)?;
+            println!("{answer}");
+            Ok(())
+        }
+    }
+}
+
+fn extract_search_keywords(question: &str) -> String {
+    const STOPWORDS: &[&str] = &[
+        "ne", "nedir", "neydi", "nasil", "nasıl", "nerede", "kim", "hangi", "kac", "kaç", "mi",
+        "mı", "mu", "mü", "ve", "ile", "bir", "bu", "su", "şu", "da", "de", "icin", "için",
+        "dün", "bugün", "dun", "bugun", "what", "where", "when", "who", "how", "the", "was",
+        "were", "about", "from", "with", "that", "this", "have", "did",
+    ];
+    let terms: Vec<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(|w| w.to_lowercase())
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .take(5)
+        .collect();
+    if terms.is_empty() {
+        String::new()
+    } else {
+        terms
+            .into_iter()
+            .map(|t| format!("\"{t}\"*"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
     }
 }
 

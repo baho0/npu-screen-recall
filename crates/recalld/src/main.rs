@@ -19,7 +19,7 @@ use recall_core::dedup::{
 use recall_core::storage::{BatchWriter, Storage};
 use recall_core::{CaptureRecord, WindowInfo};
 use recall_ocr::engine::{DisabledOcrEngine, OcrEngine, OrtOcrEngine};
-use recall_ocr::NpuEnvironmentStatus;
+use recall_ocr::{FlmVlmOcrEngine, NpuEnvironmentStatus};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -82,18 +82,23 @@ async fn main() -> Result<()> {
         let _ = storage.prune_before(cutoff);
     }
 
-    // Initialize OCR engine (Vitis AI NPU -> CPU fallback -> metadata-only Disabled engine)
-    let ocr_engine: Box<dyn OcrEngine> = match OrtOcrEngine::from_config(
-        &config.ocr,
-        &config.resolved_vaip_cache_dir(),
-    ) {
-        Ok(engine) => Box::new(engine),
-        Err(err) => {
-            warn!(
-                error = %err,
-                "OCR engine could not initialize (missing libonnxruntime.so or PP-OCRv4 models); running in metadata-only mode"
-            );
-            Box::new(DisabledOcrEngine)
+    // Initialize OCR engine (FastFlowLM XDNA 2 VLM, Vitis AI NPU -> CPU fallback, or Disabled)
+    let ocr_engine: Box<dyn OcrEngine> = if config.ocr.provider.eq_ignore_ascii_case("flm-vlm") {
+        Box::new(FlmVlmOcrEngine::new(
+            config.flm.endpoint.clone(),
+            config.flm.vlm_model.clone(),
+            config.flm.timeout_secs,
+        ))
+    } else {
+        match OrtOcrEngine::from_config(&config.ocr, &config.resolved_vaip_cache_dir()) {
+            Ok(engine) => Box::new(engine),
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "OCR engine could not initialize (missing libonnxruntime.so or PP-OCRv4 models); running in metadata-only mode"
+                );
+                Box::new(DisabledOcrEngine)
+            }
         }
     };
 

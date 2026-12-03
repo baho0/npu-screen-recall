@@ -28,6 +28,13 @@ cargo run --bin recall -- ocr-test screenshot.png --filter-code
 ./scripts/install_user.sh
 systemctl --user enable --now recalld.service
 
-# 6. Search indexed history
+# 6. Check AMD XDNA 2 NPU / XRT / FastFlowLM stack status
+recall npu-status
+
+# 7. Search indexed history or ask local NPU LLM (FastFlowLM)
 recall search "sorgu" --app firefox --since 7d
+recall ask "Dün okuduğum raporda pil ömrü ne kadardı?"
+
+# Optional: test multimodal NPU VLM OCR (requires `flm serve qwen3.5:4b --pmode balanced`)
+recall ocr-test screenshot.png --vlm
 ```
