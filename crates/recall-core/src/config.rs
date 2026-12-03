@@ -13,6 +13,31 @@ pub struct Config {
     pub capture: CaptureConfig,
     pub filter: FilterConfig,
     pub ocr: OcrConfig,
+    pub flm: FlmConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlmConfig {
+    /// Local FastFlowLM server URL (`flm serve <model>`)
+    pub endpoint: String,
+    /// Model used for `recall ask` RAG summarization on XDNA 2 NPU
+    pub chat_model: String,
+    /// Multimodal VLM used when `ocr.provider = "flm-vlm"` or `recall ocr-test --vlm`
+    pub vlm_model: String,
+    /// Request timeout in seconds
+    pub timeout_secs: u64,
+}
+
+impl Default for FlmConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: "http://127.0.0.1:52625".to_string(),
+            chat_model: "qwen3.5:4b".to_string(),
+            vlm_model: "qwen3.5:4b".to_string(),
+            timeout_secs: 120,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

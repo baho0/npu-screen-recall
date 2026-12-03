@@ -129,3 +129,11 @@ rec_min_confidence = 0.55
 
 # CPU fallback thread sayısı (NPU yokken düşük güç tüketimi için sınırlı)
 cpu_threads = 2
+
+[flm]
+# FastFlowLM (AMD XDNA 2 NPU) yerel OpenAI-uyumlu sunucu ayarları
+# Başlatmak için: flm serve qwen3.5:4b --pmode balanced
+endpoint = "http://127.0.0.1:52625"
+chat_model = "qwen3.5:4b"
+vlm_model = "qwen3.5:4b"
+timeout_secs = 120
