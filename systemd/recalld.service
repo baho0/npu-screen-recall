@@ -1,0 +1,18 @@
+[Unit]
+Description=npu-screen-recall — Event-driven Wayland screen recall & NPU OCR daemon
+Documentation=https://github.com/baho/npu-screen-recall
+After=graphical-session.target dbus.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/recalld
+Restart=on-failure
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=256M
+Environment=RUST_LOG=info,recalld=info,recall_ocr=info,recall_core=info
+
+[Install]
+WantedBy=graphical-session.target

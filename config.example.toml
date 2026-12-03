@@ -1,0 +1,130 @@
+# npu-screen-recall örnek yapılandırma dosyası
+# Varsayılan konum: ~/.config/npu-screen-recall/config.toml
+
+[general]
+# SQLite veritabanı yolu (boş bırakılırsa ~/.local/share/npu-screen-recall/recall.db kullanılır)
+# db_path = "/home/user/.local/share/npu-screen-recall/recall.db"
+
+# Kaç günden eski kayıtlar otomatik temizlensin (0 = sınırsız)
+retention_days = 30
+
+# Toplu yazma (batch) aralığı (saniye) — SSD yazma aşınmasını azaltır
+batch_flush_secs = 45
+
+# Bellekte tutulacak maksimum tampon kayıt sayısı (dolduğunda hemen yazar)
+batch_max_records = 32
+
+[watcher]
+# Compositor seçimi: "auto", "kde", "hyprland", "sway"
+compositor = "auto"
+
+# Pencere değişimi veya aktivite sonrası bekleme (debounce) süresi (ms)
+debounce_ms = 2500
+
+# Boşta (idle) kabul edilme süresi (saniye) — aşılınca yakalama durur
+idle_timeout_secs = 60
+
+# Aynı pencerede kalındığında isteğe bağlı yeniden yakalama (0 = sadece olay güdümlü)
+# Plana uygun olarak varsayılan 0 (sıfır polling)
+same_window_recheck_secs = 0
+
+[power]
+# Pil modunda yakalama davranışları
+pause_on_battery = false
+# Pil yüzdesi bu değerin altına düşerse yakalamayı duraklat
+min_battery_percent = 20
+# Pil modunda debounce süresini çarpanla artır (örn. 2.0x -> 5 sn)
+battery_debounce_multiplier = 2.0
+
+[capture]
+# Yakalama arka ucu: "auto", "kwin-dbus", "wlr-screencopy", "spectacle"
+backend = "auto"
+
+# Görsel fark (dhash) Hamming mesafesi eşiği (0..64)
+# Bundan küçük farklar "ekran değişmedi" sayılarak OCR'a gönderilmez
+dhash_threshold = 4
+
+# OCR işçisine giden sınırlı kanal (bounded channel) kapasitesi (backpressure)
+queue_capacity = 2
+
+[filter]
+# Kara liste: bu app_id değerleri için OCR yapılmaz, yalnızca pencere başlığı kaydedilir
+# (küçük harf / alt dize eşleşmesi uygulanır)
+blacklist_apps = [
+    "code",
+    "code-oss",
+    "codium",
+    "cursor",
+    "antigravity",
+    "zed",
+    "neovim",
+    "nvim",
+    "vim",
+    "jetbrains",
+    "idea",
+    "clion",
+    "pycharm",
+    "rustrover",
+    "alacritty",
+    "kitty",
+    "wezterm",
+    "foot",
+    "konsole",
+    "ghostty",
+    "gnome-terminal",
+    "keepassxc",
+    "bitwarden",
+    "1password",
+]
+
+# Pencere başlığında geçerse OCR'ı atla (gizlilik)
+blacklist_title_keywords = [
+    "private browsing",
+    "incognito",
+    "gizli pencere",
+    "password",
+    "parola",
+    "şifre",
+]
+
+# Tarayıcı/doküman içindeki kod bloklarını sezgisel olarak ayıkla
+enable_code_filter = true
+
+# Bir satırın kod sayılması için minimum sembol yoğunluğu (0.0..1.0)
+code_symbol_density_threshold = 0.22
+
+# Metin tekilleştirme: SimHash Hamming mesafesi eşiği (0..64)
+simhash_threshold = 6
+
+# Minimum saklanacak OCR metin uzunluğu (karakter)
+min_text_len = 8
+
+[ocr]
+# Çalıştırma sağlayıcısı: "vitisai" (AMD XDNA NPU), "cpu", "auto" (önce NPU, olmazsa CPU)
+provider = "auto"
+
+# Dinamik libonnxruntime.so yolu (boş bırakılırsa ORT_DYLIB_PATH veya sistem yolu kullanılır)
+# onnxruntime_dylib = "/usr/lib/libonnxruntime.so"
+
+# Vitis AI EP yapılandırma dosyası (vaip_config.json) ve derleme önbellek dizini
+# vaip_config_path = "/opt/ryzenai/vaip_config.json"
+# vaip_cache_dir = "/home/user/.cache/npu-screen-recall/vaip_cache"
+
+# PP-OCRv4 (latin - Türkçe destekli) ONNX modelleri ve karakter sözlüğü
+det_model_path = "models/ppocrv4_det_int8.onnx"
+rec_model_path = "models/ppocrv4_rec_latin_int8.onnx"
+dict_path = "models/latin_dict.txt"
+
+# NPU için statik tensör boyutları (Static Shape)
+det_input_width = 960
+det_input_height = 640
+rec_input_width = 320
+rec_input_height = 48
+
+# Metin algılama ve tanıma güven eşikleri
+det_threshold = 0.3
+det_box_threshold = 0.5
+rec_min_confidence = 0.55
+
+# CPU fallback thread sayısı (NPU yokken düşük güç tüketimi için sınırlı)
+cpu_threads = 2

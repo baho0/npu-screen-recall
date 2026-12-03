@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+*.pdb
+*.db
+*.db-wal
+*.db-shm
+models/*.onnx
+models/*.txt
+models/vaip_cache/
+.env
