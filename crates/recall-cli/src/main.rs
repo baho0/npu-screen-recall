@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use clap::{Parser, Subcommand};
+use recall_core::code_filter::CodeFilter;
 use recall_core::config::Config;
 use recall_core::storage::Storage;
 use recall_core::SearchQuery;
+use recall_ocr::engine::{OcrEngine, OrtOcrEngine};
+use recall_ocr::NpuEnvironmentStatus;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -88,6 +91,20 @@ enum Commands {
         /// Overwrite existing config file
         #[arg(long)]
         force: bool,
+    },
+
+    /// Run PP-OCR inference on an image file (Phase 1 verification & benchmark)
+    OcrTest {
+        /// Path to PNG/JPEG/WebP screenshot to recognize
+        image: PathBuf,
+
+        /// Apply heuristic code block filter to recognized text
+        #[arg(long)]
+        filter_code: bool,
+
+        /// Output JSON diagnostics including bounding boxes and latency
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -227,6 +244,43 @@ fn main() -> Result<()> {
                 format_local_ts(cutoff),
                 older_than
             );
+            Ok(())
+        }
+        Commands::OcrTest {
+            image,
+            filter_code,
+            json,
+        } => {
+            let env_status = NpuEnvironmentStatus::probe(&cfg.ocr);
+            let mut engine =
+                OrtOcrEngine::from_config(&cfg.ocr, &cfg.resolved_vaip_cache_dir())?;
+            let img = image::open(&image)
+                .with_context(|| format!("Failed to open image {}", image.display()))?
+                .to_rgb8();
+            let mut res = engine.recognize_rgb(&img)?;
+            if filter_code {
+                let cf = CodeFilter::new(cfg.filter.code_symbol_density_threshold);
+                res.text = cf.filter_text(&res.text);
+            }
+            if json {
+                let out = serde_json::json!({
+                    "env": env_status,
+                    "backend": res.backend,
+                    "elapsed_ms": res.elapsed_ms,
+                    "boxes_count": res.boxes.len(),
+                    "text": res.text,
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                println!(
+                    "Backend: {:?} | Boxes: {} | Elapsed: {} ms",
+                    res.backend,
+                    res.boxes.len(),
+                    res.elapsed_ms
+                );
+                println!("--- OCR TEXT ---");
+                println!("{}", res.text);
+            }
             Ok(())
         }
     }

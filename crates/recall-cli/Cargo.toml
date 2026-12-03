@@ -12,7 +12,9 @@ path = "src/main.rs"
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+image.workspace = true
 recall-core = { path = "../recall-core" }
+recall-ocr = { path = "../recall-ocr" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
