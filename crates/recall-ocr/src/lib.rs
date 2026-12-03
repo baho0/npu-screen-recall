@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod flm;
 pub mod preprocess;
 
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use recall_core::config::{Config, OcrConfig};
 use serde::{Deserialize, Serialize};
 
 pub use engine::{ExecutionBackend, OcrEngine, OcrResult, OrtOcrEngine};
+pub use flm::{FlmClient, FlmVlmOcrEngine, NpuStackDiagnostics, probe_npu_stack};
 pub use preprocess::TextBox;
 
 /// Diagnostic snapshot of the local AMD XDNA NPU and ONNX Runtime environment.

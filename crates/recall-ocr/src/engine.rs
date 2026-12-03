@@ -23,6 +23,7 @@ static ORT_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionBackend {
     VitisAiNpu,
+    FastFlowLmNpu,
     CpuFallback,
     Disabled,
 }
