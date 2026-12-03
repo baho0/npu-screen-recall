@@ -207,15 +207,32 @@ impl Config {
         }
     }
 
+    pub fn default_data_dir() -> PathBuf {
+        if let Some(dirs) = ProjectDirs::from("io", "npu-screen-recall", "npu-screen-recall") {
+            dirs.data_local_dir().to_path_buf()
+        } else {
+            PathBuf::from(".")
+        }
+    }
+
     pub fn resolved_db_path(&self) -> PathBuf {
         if let Some(path) = &self.general.db_path {
             return path.clone();
         }
-        if let Some(dirs) = ProjectDirs::from("io", "npu-screen-recall", "npu-screen-recall") {
-            dirs.data_local_dir().join("recall.db")
-        } else {
-            PathBuf::from("recall.db")
+        Self::default_data_dir().join("recall.db")
+    }
+
+    /// Resolves a model/dictionary path: prefers an existing explicit/relative path,
+    /// then falls back to `~/.local/share/npu-screen-recall/<path>` for systemd service runs.
+    pub fn resolve_asset_path(path: &Path) -> PathBuf {
+        if path.is_absolute() || path.exists() {
+            return path.to_path_buf();
         }
+        let xdg_candidate = Self::default_data_dir().join(path);
+        if xdg_candidate.exists() {
+            return xdg_candidate;
+        }
+        path.to_path_buf()
     }
 
     pub fn resolved_vaip_cache_dir(&self) -> PathBuf {

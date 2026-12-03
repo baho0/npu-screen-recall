@@ -3,7 +3,7 @@ pub mod preprocess;
 
 use std::path::{Path, PathBuf};
 
-use recall_core::config::OcrConfig;
+use recall_core::config::{Config, OcrConfig};
 use serde::{Deserialize, Serialize};
 
 pub use engine::{ExecutionBackend, OcrEngine, OcrResult, OrtOcrEngine};
@@ -28,9 +28,9 @@ impl NpuEnvironmentStatus {
             accel_device_present: accel_path.exists(),
             accel_device_path: accel_path,
             onnxruntime_dylib_found,
-            det_model_exists: cfg.det_model_path.exists(),
-            rec_model_exists: cfg.rec_model_path.exists(),
-            dict_exists: cfg.dict_path.exists(),
+            det_model_exists: Config::resolve_asset_path(&cfg.det_model_path).exists(),
+            rec_model_exists: Config::resolve_asset_path(&cfg.rec_model_path).exists(),
+            dict_exists: Config::resolve_asset_path(&cfg.dict_path).exists(),
         }
     }
 
@@ -39,7 +39,8 @@ impl NpuEnvironmentStatus {
     }
 }
 
-/// Resolves `libonnxruntime.so` path from config, `ORT_DYLIB_PATH`, or common Linux library dirs.
+/// Resolves `libonnxruntime.so` path from config, `ORT_DYLIB_PATH`, system/Ryzen AI dirs,
+/// XDG local data dir, or workspace `models/ort/`.
 pub fn resolve_onnxruntime_dylib(cfg: &OcrConfig) -> Option<PathBuf> {
     if let Some(p) = &cfg.onnxruntime_dylib {
         if p.exists() {
@@ -64,6 +65,10 @@ pub fn resolve_onnxruntime_dylib(cfg: &OcrConfig) -> Option<PathBuf> {
         if p.exists() {
             return Some(p.to_path_buf());
         }
+    }
+    let xdg_ort = Config::default_data_dir().join("models/ort/libonnxruntime.so");
+    if xdg_ort.exists() {
+        return Some(xdg_ort);
     }
     None
 }

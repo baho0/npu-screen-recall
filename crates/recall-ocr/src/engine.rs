@@ -9,7 +9,7 @@ use ort::ep;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::TensorRef;
-use recall_core::config::OcrConfig;
+use recall_core::config::{Config, OcrConfig};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -78,30 +78,34 @@ impl OrtOcrEngine {
     pub fn from_config(config: &OcrConfig, vaip_cache_dir: &Path) -> Result<Self> {
         let env = get_or_init_ort_env(config)?;
 
-        if !config.det_model_path.exists() {
+        let det_path = Config::resolve_asset_path(&config.det_model_path);
+        let rec_path = Config::resolve_asset_path(&config.rec_model_path);
+        let dict_path = Config::resolve_asset_path(&config.dict_path);
+
+        if !det_path.exists() {
             bail!(
                 "PP-OCRv4 detection model not found at {}",
-                config.det_model_path.display()
+                det_path.display()
             );
         }
-        if !config.rec_model_path.exists() {
+        if !rec_path.exists() {
             bail!(
                 "PP-OCRv4 recognition model not found at {}",
-                config.rec_model_path.display()
+                rec_path.display()
             );
         }
-        let charset = load_charset(&config.dict_path)?;
+        let charset = load_charset(&dict_path)?;
 
         let (det_session, det_backend) = build_session(
             &env,
-            &config.det_model_path,
+            &det_path,
             config,
             vaip_cache_dir,
             "ppocrv4_det",
         )?;
         let (rec_session, rec_backend) = build_session(
             &env,
-            &config.rec_model_path,
+            &rec_path,
             config,
             vaip_cache_dir,
             "ppocrv4_rec",
