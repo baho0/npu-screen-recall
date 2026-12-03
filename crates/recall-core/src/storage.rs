@@ -1,0 +1,490 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, params};
+use tracing::{debug, info};
+
+use crate::{CaptureRecord, DbStats, SearchQuery, SearchResult};
+
+const SCHEMA_SQL: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+PRAGMA temp_store = MEMORY;
+
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp INTEGER NOT NULL,
+    app_id TEXT NOT NULL,
+    window_title TEXT,
+    ocr_text TEXT,
+    simhash INTEGER,
+    image_path TEXT,
+    embedding BLOB
+);
+
+CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures(timestamp);
+CREATE INDEX IF NOT EXISTS idx_captures_app ON captures(app_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts USING fts5(
+    window_title,
+    ocr_text,
+    content='captures',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS captures_ai AFTER INSERT ON captures BEGIN
+    INSERT INTO captures_fts(rowid, window_title, ocr_text)
+    VALUES (
+        new.id,
+        REPLACE(REPLACE(COALESCE(new.window_title, ''), 'ı', 'i'), 'İ', 'i'),
+        REPLACE(REPLACE(COALESCE(new.ocr_text, ''), 'ı', 'i'), 'İ', 'i')
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS captures_ad AFTER DELETE ON captures BEGIN
+    INSERT INTO captures_fts(captures_fts, rowid, window_title, ocr_text)
+    VALUES (
+        'delete',
+        old.id,
+        REPLACE(REPLACE(COALESCE(old.window_title, ''), 'ı', 'i'), 'İ', 'i'),
+        REPLACE(REPLACE(COALESCE(old.ocr_text, ''), 'ı', 'i'), 'İ', 'i')
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS captures_au AFTER UPDATE ON captures BEGIN
+    INSERT INTO captures_fts(captures_fts, rowid, window_title, ocr_text)
+    VALUES (
+        'delete',
+        old.id,
+        REPLACE(REPLACE(COALESCE(old.window_title, ''), 'ı', 'i'), 'İ', 'i'),
+        REPLACE(REPLACE(COALESCE(old.ocr_text, ''), 'ı', 'i'), 'İ', 'i')
+    );
+    INSERT INTO captures_fts(rowid, window_title, ocr_text)
+    VALUES (
+        new.id,
+        REPLACE(REPLACE(COALESCE(new.window_title, ''), 'ı', 'i'), 'İ', 'i'),
+        REPLACE(REPLACE(COALESCE(new.ocr_text, ''), 'ı', 'i'), 'İ', 'i')
+    );
+END;
+"#;
+
+pub struct Storage {
+    conn: Connection,
+    path: Option<PathBuf>,
+}
+
+impl Storage {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).with_context(|| {
+                    format!("Failed to create DB directory: {}", parent.display())
+                })?;
+            }
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("Failed to open SQLite DB: {}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let storage = Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let storage = Self { conn, path: None };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        self.conn
+            .execute_batch(SCHEMA_SQL)
+            .context("Failed to initialize SQLite WAL + FTS5 schema")?;
+        Ok(())
+    }
+
+    pub fn insert_batch(&mut self, records: &[CaptureRecord]) -> Result<usize> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO captures (timestamp, app_id, window_title, ocr_text, simhash, image_path, embedding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for rec in records {
+                stmt.execute(params![
+                    rec.timestamp,
+                    rec.app_id,
+                    rec.window_title,
+                    rec.ocr_text,
+                    rec.simhash,
+                    rec.image_path,
+                    rec.embedding,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        debug!(count = records.len(), "Committed capture batch to SQLite");
+        Ok(records.len())
+    }
+
+    pub fn insert_one(&mut self, record: &CaptureRecord) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO captures (timestamp, app_id, window_title, ocr_text, simhash, image_path, embedding)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.timestamp,
+                record.app_id,
+                record.window_title,
+                record.ocr_text,
+                record.simhash,
+                record.image_path,
+                record.embedding,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Returns the most recent `(simhash, ocr_text)` for an application, used for scroll dedup.
+    pub fn last_ocr_for_app(&self, app_id: &str) -> Result<Option<(u64, String)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT simhash, ocr_text FROM captures
+                 WHERE app_id = ?1 AND ocr_text IS NOT NULL AND simhash IS NOT NULL
+                 ORDER BY timestamp DESC, id DESC LIMIT 1",
+                params![app_id],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Full-text search using SQLite FTS5 (`unicode61 remove_diacritics 2`) with optional
+    /// app_id and timestamp range filters.
+    pub fn search(&self, q: &SearchQuery) -> Result<Vec<SearchResult>> {
+        let limit = if q.limit == 0 { 20 } else { q.limit } as i64;
+        let query_trimmed = q.query.trim();
+
+        if query_trimmed.is_empty() {
+            return self.list_recent(q.app_id.as_deref(), q.since_ts, q.until_ts, limit);
+        }
+
+        let fts_expr = build_fts_query(query_trimmed);
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.timestamp, c.app_id, c.window_title, c.ocr_text,
+                    snippet(captures_fts, 1, '[', ']', '...', 18) AS snip,
+                    bm25(captures_fts, 2.0, 1.0) AS rank
+             FROM captures_fts
+             JOIN captures c ON c.id = captures_fts.rowid
+             WHERE captures_fts MATCH ?1
+               AND (?2 IS NULL OR LOWER(c.app_id) LIKE '%' || LOWER(?2) || '%')
+               AND (?3 IS NULL OR c.timestamp >= ?3)
+               AND (?4 IS NULL OR c.timestamp <= ?4)
+             ORDER BY rank ASC, c.timestamp DESC
+             LIMIT ?5",
+        )?;
+
+        let rows = stmt.query_map(
+            params![fts_expr, q.app_id, q.since_ts, q.until_ts, limit],
+            |r| {
+                let title: Option<String> = r.get(3)?;
+                let ocr_text: Option<String> = r.get(4)?;
+                let raw_snip: String = r.get(5)?;
+                let snippet = if raw_snip.trim().is_empty() {
+                    title.clone().unwrap_or_default()
+                } else {
+                    raw_snip
+                };
+                Ok(SearchResult {
+                    id: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    app_id: r.get(2)?,
+                    window_title: title,
+                    ocr_text,
+                    snippet,
+                    rank: r.get(6)?,
+                })
+            },
+        )?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    fn list_recent(
+        &self,
+        app_id: Option<&str>,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<SearchResult>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, timestamp, app_id, window_title, ocr_text
+             FROM captures
+             WHERE (?1 IS NULL OR LOWER(app_id) LIKE '%' || LOWER(?1) || '%')
+               AND (?2 IS NULL OR timestamp >= ?2)
+               AND (?3 IS NULL OR timestamp <= ?3)
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?4",
+        )?;
+
+        let rows = stmt.query_map(params![app_id, since_ts, until_ts, limit], |r| {
+            let title: Option<String> = r.get(3)?;
+            let ocr_text: Option<String> = r.get(4)?;
+            let snippet = ocr_text
+                .as_deref()
+                .map(|s| truncate_chars(s, 160))
+                .filter(|s| !s.is_empty())
+                .or_else(|| title.clone())
+                .unwrap_or_default();
+            Ok(SearchResult {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                app_id: r.get(2)?,
+                window_title: title,
+                ocr_text,
+                snippet,
+                rank: 0.0,
+            })
+        })?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    /// Deletes records older than `cutoff_unix_ts` and returns the deleted row count.
+    pub fn prune_before(&mut self, cutoff_unix_ts: i64) -> Result<usize> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM captures WHERE timestamp < ?1", params![cutoff_unix_ts])?;
+        if deleted > 0 {
+            info!(deleted, cutoff_unix_ts, "Pruned expired recall captures");
+            let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        Ok(deleted)
+    }
+
+    pub fn stats(&self) -> Result<DbStats> {
+        let (total_captures, captures_with_ocr, distinct_apps, oldest_timestamp, newest_timestamp): (
+            i64,
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+        ) = self.conn.query_row(
+            "SELECT
+                COUNT(*),
+                SUM(CASE WHEN ocr_text IS NOT NULL AND LENGTH(TRIM(ocr_text)) > 0 THEN 1 ELSE 0 END),
+                COUNT(DISTINCT app_id),
+                MIN(timestamp),
+                MAX(timestamp)
+             FROM captures",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            },
+        )?;
+
+        let mut top_stmt = self.conn.prepare(
+            "SELECT app_id, COUNT(*) AS cnt
+             FROM captures
+             GROUP BY app_id
+             ORDER BY cnt DESC
+             LIMIT 10",
+        )?;
+        let top_apps = top_stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let db_size_bytes = self
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        Ok(DbStats {
+            total_captures: total_captures as u64,
+            captures_with_ocr: captures_with_ocr as u64,
+            distinct_apps: distinct_apps as u64,
+            oldest_timestamp,
+            newest_timestamp,
+            db_size_bytes,
+            top_apps,
+        })
+    }
+}
+
+/// Buffers `CaptureRecord`s in RAM and commits them in a single SQLite WAL transaction
+/// every `flush_interval` or when `max_records` is reached.
+pub struct BatchWriter {
+    buffer: Vec<CaptureRecord>,
+    max_records: usize,
+    flush_interval: Duration,
+    last_flush: Instant,
+}
+
+impl BatchWriter {
+    pub fn new(max_records: usize, flush_interval: Duration) -> Self {
+        let cap = max_records.max(1);
+        Self {
+            buffer: Vec::with_capacity(cap),
+            max_records: cap,
+            flush_interval,
+            last_flush: Instant::now(),
+        }
+    }
+
+    pub fn push(&mut self, record: CaptureRecord) -> bool {
+        self.buffer.push(record);
+        self.should_flush()
+    }
+
+    pub fn should_flush(&self) -> bool {
+        !self.buffer.is_empty()
+            && (self.buffer.len() >= self.max_records
+                || self.last_flush.elapsed() >= self.flush_interval)
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.buffer.len()
+    }
+
+    pub fn flush(&mut self, storage: &mut Storage) -> Result<usize> {
+        if self.buffer.is_empty() {
+            self.last_flush = Instant::now();
+            return Ok(0);
+        }
+        let written = storage.insert_batch(&self.buffer)?;
+        self.buffer.clear();
+        self.last_flush = Instant::now();
+        Ok(written)
+    }
+}
+
+/// Converts user search text into a safe FTS5 MATCH query.
+/// Folds Turkish dotless/dotted `ı`/`İ` -> `i` to complement `unicode61 remove_diacritics 2`.
+fn build_fts_query(raw: &str) -> String {
+    let normalized = raw.replace('ı', "i").replace('İ', "i");
+    // Allow explicit quoted phrases or boolean operators if user typed them;
+    // otherwise safely quote each whitespace token with prefix matching.
+    if normalized.contains('"') || normalized.contains(" OR ") || normalized.contains(" NEAR") {
+        return normalized;
+    }
+    normalized
+        .split_whitespace()
+        .map(|tok| {
+            let escaped = tok.replace('"', "\"\"");
+            format!("\"{escaped}\"*")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let mut out: String = clean.chars().take(max_chars).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dedup::compute_simhash;
+
+    #[test]
+    fn wal_fts5_turkish_diacritics_and_batch_writer() {
+        let mut storage = Storage::open_in_memory().expect("in-memory sqlite");
+        let mut batch = BatchWriter::new(2, Duration::from_secs(60));
+
+        let r1 = CaptureRecord {
+            timestamp: 1_700_000_100,
+            app_id: "firefox".into(),
+            window_title: Some("Güneş Enerjisi Raporu".into()),
+            ocr_text: Some("Öğleden sonra yapılan çalışma pil tüketimini ölçtü.".into()),
+            simhash: Some(compute_simhash("Öğleden sonra yapılan çalışma pil tüketimini ölçtü.") as i64),
+            image_path: None,
+            embedding: None,
+        };
+        let r2 = CaptureRecord {
+            timestamp: 1_700_000_200,
+            app_id: "obsidian".into(),
+            window_title: Some("Mimari Notlar".into()),
+            ocr_text: Some("AMD XDNA 2 NPU üzerinde ONNX Runtime Vitis AI EP çalışıyor.".into()),
+            simhash: Some(compute_simhash("AMD XDNA 2 NPU üzerinde ONNX Runtime Vitis AI EP çalışıyor.") as i64),
+            image_path: None,
+            embedding: None,
+        };
+
+        assert!(!batch.push(r1));
+        assert!(batch.push(r2));
+        let written = batch.flush(&mut storage).expect("flush");
+        assert_eq!(written, 2);
+        assert_eq!(batch.pending_len(), 0);
+
+        // Search without Turkish diacritics should match diacritic text (`remove_diacritics 2`)
+        let hits = storage
+            .search(&SearchQuery {
+                query: "calisma".into(),
+                app_id: Some("firefox".into()),
+                since_ts: Some(1_700_000_000),
+                until_ts: None,
+                limit: 10,
+            })
+            .expect("fts search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].app_id, "firefox");
+
+        // Title search should also match
+        let title_hits = storage
+            .search(&SearchQuery {
+                query: "gunes".into(),
+                ..Default::default()
+            })
+            .expect("title search");
+        assert_eq!(title_hits.len(), 1);
+
+        // Prune older than 1_700_000_150 removes only r1 and updates FTS5 via trigger
+        let deleted = storage.prune_before(1_700_000_150).expect("prune");
+        assert_eq!(deleted, 1);
+
+        let after_prune = storage
+            .search(&SearchQuery {
+                query: "calisma".into(),
+                ..Default::default()
+            })
+            .expect("post-prune search");
+        assert!(after_prune.is_empty());
+
+        let stats = storage.stats().expect("stats");
+        assert_eq!(stats.total_captures, 1);
+        assert_eq!(stats.distinct_apps, 1);
+    }
+}
