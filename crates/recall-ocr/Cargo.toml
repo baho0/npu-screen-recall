@@ -1,0 +1,16 @@
+[package]
+name = "recall-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fast_image_resize.workspace = true
+image.workspace = true
+ndarray.workspace = true
+ort.workspace = true
+recall-core = { path = "../recall-core" }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
