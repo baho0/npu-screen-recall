@@ -132,8 +132,10 @@ cpu_threads = 2
 
 [flm]
 # FastFlowLM (AMD XDNA 2 NPU) yerel OpenAI-uyumlu sunucu ayarları
-# Başlatmak için: flm serve qwen3.5:4b --pmode balanced
+# on_demand = true iken sunucu kapalıysa `recall ask` modeli anlık yükler ve bitince boşaltır (boşta 0 MB RAM)
 endpoint = "http://127.0.0.1:52625"
-chat_model = "qwen3.5:4b"
+chat_model = "gemma3:1b"
 vlm_model = "qwen3.5:4b"
+on_demand = true
+power_mode = "balanced"
 timeout_secs = 120

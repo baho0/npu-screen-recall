@@ -25,6 +25,11 @@ pub struct FlmConfig {
     pub chat_model: String,
     /// Multimodal VLM used when `ocr.provider = "flm-vlm"` or `recall ocr-test --vlm`
     pub vlm_model: String,
+    /// Automatically spawn a temporary `flm serve` on demand when no server is running,
+    /// then unload it immediately after the response (0 MB idle LLM RAM).
+    pub on_demand: bool,
+    /// FastFlowLM power mode for on-demand sessions: powersaver | balanced | performance | turbo
+    pub power_mode: String,
     /// Request timeout in seconds
     pub timeout_secs: u64,
 }
@@ -33,8 +38,10 @@ impl Default for FlmConfig {
     fn default() -> Self {
         Self {
             endpoint: "http://127.0.0.1:52625".to_string(),
-            chat_model: "qwen3.5:4b".to_string(),
+            chat_model: "gemma3:1b".to_string(),
             vlm_model: "qwen3.5:4b".to_string(),
+            on_demand: true,
+            power_mode: "balanced".to_string(),
             timeout_secs: 120,
         }
     }
