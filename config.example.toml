@@ -110,15 +110,16 @@ provider = "auto"
 # vaip_config_path = "/opt/ryzenai/vaip_config.json"
 # vaip_cache_dir = "/home/user/.cache/npu-screen-recall/vaip_cache"
 
-# PP-OCRv4 (latin - Türkçe destekli) ONNX modelleri ve karakter sözlüğü
-det_model_path = "models/ppocrv4_det_int8.onnx"
-rec_model_path = "models/ppocrv4_rec_latin_int8.onnx"
+# PP-OCRv4 det + PP-OCRv5 latin (Türkçe destekli) ONNX modelleri ve karakter sözlüğü
+# (NPU INT8 sürümleri hazırlandığında yolları buradan güncelleyebilirsiniz)
+det_model_path = "models/ppocrv4_det.onnx"
+rec_model_path = "models/ppocr_rec_latin.onnx"
 dict_path = "models/latin_dict.txt"
 
 # NPU için statik tensör boyutları (Static Shape)
 det_input_width = 960
 det_input_height = 640
-rec_input_width = 320
+rec_input_width = 960
 rec_input_height = 48
 
 # Metin algılama ve tanıma güven eşikleri

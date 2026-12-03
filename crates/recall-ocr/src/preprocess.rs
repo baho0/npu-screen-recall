@@ -221,10 +221,13 @@ pub fn extract_text_boxes(
                 continue;
             }
 
-            // DBNet shrinks text polygons inward; expand slightly (unclip approximation)
+            // Standard PaddleOCR DBNet unclip approximation (unclip_ratio = 1.5):
+            // distance = (area * 1.5) / perimeter = (bw * bh * 1.5) / (2 * (bw + bh))
+            let bw = (max_x - min_x + 1) as f32 * scale_x;
             let bh = (max_y - min_y + 1) as f32 * scale_y;
-            let pad_y = (bh * 0.25).max(2.0);
-            let pad_x = (bh * 0.35).max(3.0);
+            let unclip_dist = (bw * bh * 1.5) / (2.0 * (bw + bh)).max(1.0);
+            let pad_y = unclip_dist.max(4.0);
+            let pad_x = (unclip_dist * 1.25).max(6.0);
 
             let ox = ((min_x as f32 * scale_x) - pad_x).max(0.0).floor() as u32;
             let oy = ((min_y as f32 * scale_y) - pad_y).max(0.0).floor() as u32;

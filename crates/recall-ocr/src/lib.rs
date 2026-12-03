@@ -53,10 +53,11 @@ pub fn resolve_onnxruntime_dylib(cfg: &OcrConfig) -> Option<PathBuf> {
         }
     }
     const CANDIDATES: &[&str] = &[
+        "/opt/ryzenai/lib/libonnxruntime.so",
         "/usr/lib/libonnxruntime.so",
         "/usr/local/lib/libonnxruntime.so",
-        "/opt/ryzenai/lib/libonnxruntime.so",
         "/opt/onnxruntime/lib/libonnxruntime.so",
+        "models/ort/libonnxruntime.so",
     ];
     for c in CANDIDATES {
         let p = Path::new(c);
