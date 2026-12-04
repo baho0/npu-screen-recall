@@ -321,11 +321,22 @@ impl FlmClient {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String> {
+        self.chat_completion_with_tokens(model, system_prompt, user_prompt, 1024)
+    }
+
+    /// Sends a text chat completion request with an explicit `max_tokens` budget.
+    pub fn chat_completion_with_tokens(
+        &self,
+        model: &str,
+        system_prompt: &str,
+        user_prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
         let model_norm = model.trim().to_lowercase();
         let body = json!({
             "model": model_norm,
             "temperature": 0.1,
-            "max_tokens": 512,
+            "max_tokens": max_tokens,
             "stream": false,
             "messages": [
                 { "role": "system", "content": system_prompt },

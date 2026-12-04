@@ -320,6 +320,12 @@ async fn main() -> Result<()> {
                 let img_res = tokio::task::spawn_blocking(move || cap.capture_active_window(&win_clone)).await;
                 let Ok(Ok(img)) = img_res else { continue };
 
+                // Guard against Alt+Tab occurring while `spectacle` was taking the screenshot
+                if !win_rx.is_empty() {
+                    debug!(app_id = %win.app_id, "Active window changed during scroll capture; discarding frame");
+                    continue;
+                }
+
                 let curr_dhash = compute_dhash_rgb(&img);
                 if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
                     if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
@@ -396,6 +402,12 @@ async fn main() -> Result<()> {
                         continue;
                     }
                 };
+
+                // Guard against Alt+Tab occurring while ROI screenshot was being taken
+                if !win_rx.is_empty() {
+                    debug!(app_id = %win.app_id, "Active window changed during capture; discarding frame");
+                    continue;
+                }
 
                 let curr_dhash = compute_dhash_rgb(&img);
                 info!(
