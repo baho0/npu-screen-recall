@@ -60,6 +60,19 @@ pub struct SearchResult {
     pub rank: f64,
 }
 
+/// Summary of a grouped window session (same app_id + window_title over a time span),
+/// e.g. a 34-slide PowerPoint lecture or long scrolled article.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowSession {
+    pub app_id: String,
+    pub window_title: String,
+    pub capture_count: u64,
+    pub total_ocr_chars: u64,
+    pub first_timestamp: i64,
+    pub last_timestamp: i64,
+    pub sample_preview: String,
+}
+
 /// Summary statistics for the recall database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbStats {

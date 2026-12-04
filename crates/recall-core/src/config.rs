@@ -166,6 +166,8 @@ impl Default for FilterConfig {
                 "1password",
                 "plasmashell",
                 "org.freedesktop.impl.portal",
+                "org.kde.spectacle",
+                "proton.vpn",
             ]
             .into_iter()
             .map(String::from)
@@ -177,6 +179,14 @@ impl Default for FilterConfig {
                 "password",
                 "parola",
                 "şifre",
+                "youtube",
+                "netflix",
+                "twitch",
+                "disney+",
+                "prime video",
+                "spotify",
+                "new tab",
+                "yeni sekme",
             ]
             .into_iter()
             .map(String::from)

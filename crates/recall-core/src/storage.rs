@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{debug, info};
 
-use crate::{CaptureRecord, DbStats, SearchQuery, SearchResult};
+use crate::{CaptureRecord, DbStats, SearchQuery, SearchResult, WindowSession};
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -271,6 +271,102 @@ impl Storage {
             results.push(row?);
         }
         Ok(results)
+    }
+
+    /// Lists distinct OCR-bearing window sessions grouped by `(app_id, window_title)`,
+    /// ordered by total captured OCR volume and recency.
+    pub fn list_sessions(
+        &self,
+        app_id: Option<&str>,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<WindowSession>> {
+        let lim = limit.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id,
+                    COALESCE(window_title, '') AS title,
+                    COUNT(*) AS cnt,
+                    SUM(LENGTH(COALESCE(ocr_text, ''))) AS total_chars,
+                    MIN(timestamp) AS first_ts,
+                    MAX(timestamp) AS last_ts,
+                    GROUP_CONCAT(SUBSTR(COALESCE(ocr_text, ''), 1, 450), char(10)) AS preview
+             FROM captures
+             WHERE ocr_text IS NOT NULL AND LENGTH(TRIM(ocr_text)) > 0
+               AND (?1 IS NULL OR LOWER(app_id) LIKE '%' || LOWER(?1) || '%')
+               AND (?2 IS NULL OR timestamp >= ?2)
+               AND (?3 IS NULL OR timestamp <= ?3)
+             GROUP BY app_id, COALESCE(window_title, '')
+             ORDER BY total_chars DESC, last_ts DESC
+             LIMIT ?4",
+        )?;
+
+        let rows = stmt.query_map(params![app_id, since_ts, until_ts, lim], |r| {
+            let preview_raw: String = r.get::<_, Option<String>>(6)?.unwrap_or_default();
+            Ok(WindowSession {
+                app_id: r.get(0)?,
+                window_title: r.get(1)?,
+                capture_count: r.get::<_, i64>(2)? as u64,
+                total_ocr_chars: r.get::<_, i64>(3)? as u64,
+                first_timestamp: r.get(4)?,
+                last_timestamp: r.get(5)?,
+                sample_preview: preview_raw.chars().take(4000).collect(),
+            })
+        })?;
+
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    /// Fetches all chronological OCR-bearing captures belonging to a specific
+    /// `(app_id, window_title)` session within an optional time window.
+    pub fn fetch_session_records(
+        &self,
+        app_id: &str,
+        window_title: &str,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+        max_rows: usize,
+    ) -> Result<Vec<SearchResult>> {
+        let lim = max_rows.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, timestamp, app_id, window_title, ocr_text
+             FROM captures
+             WHERE app_id = ?1
+               AND COALESCE(window_title, '') = ?2
+               AND ocr_text IS NOT NULL AND LENGTH(TRIM(ocr_text)) > 0
+               AND (?3 IS NULL OR timestamp >= ?3)
+               AND (?4 IS NULL OR timestamp <= ?4)
+             ORDER BY timestamp ASC, id ASC
+             LIMIT ?5",
+        )?;
+
+        let rows = stmt.query_map(params![app_id, window_title, since_ts, until_ts, lim], |r| {
+            let title: Option<String> = r.get(3)?;
+            let ocr_text: Option<String> = r.get(4)?;
+            let snippet = ocr_text
+                .as_deref()
+                .map(|s| truncate_chars(s, 160))
+                .unwrap_or_default();
+            Ok(SearchResult {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                app_id: r.get(2)?,
+                window_title: title,
+                ocr_text,
+                snippet,
+                rank: 0.0,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Deletes records older than `cutoff_unix_ts` and returns the deleted row count.

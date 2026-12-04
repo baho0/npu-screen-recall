@@ -77,9 +77,11 @@ blacklist_apps = [
     "1password",
     "plasmashell",
     "org.freedesktop.impl.portal",
+    "org.kde.spectacle",
+    "proton.vpn",
 ]
 
-# Pencere başlığında geçerse OCR'ı atla (gizlilik)
+# Pencere başlığında geçerse OCR'ı atla (gizlilik + video/akış gürültüsü)
 blacklist_title_keywords = [
     "private browsing",
     "incognito",
@@ -87,6 +89,14 @@ blacklist_title_keywords = [
     "password",
     "parola",
     "şifre",
+    "youtube",
+    "netflix",
+    "twitch",
+    "disney+",
+    "prime video",
+    "spotify",
+    "new tab",
+    "yeni sekme",
 ]
 
 # Tarayıcı/doküman içindeki kod bloklarını sezgisel olarak ayıkla
