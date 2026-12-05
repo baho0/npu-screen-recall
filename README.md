@@ -54,7 +54,7 @@ Wayland / KWin / Hyprland / Sway Events + UPower / login1 / ext-idle-notify-v1
 | `crates/recall-core` | TOML config & XDG asset resolution, SQLite WAL + FTS5 storage (`BatchWriter`, retention), heuristic `CodeFilter`, visual `dhash` & textual `SimHash` deduplication |
 | `crates/recall-ocr` | SIMD (`fast_image_resize`) static-shape preprocessing, DBNet box clustering, CTC decoding, dynamic `ort` (`VitisAIExecutionProvider` + CPU fallback), and on-demand FastFlowLM XDNA 2 NPU client (`FlmClient`, `FlmVlmOcrEngine`, stack diagnostics) |
 | `crates/recalld` | Async Tokio background daemon: KDE/Hyprland/Sway window watchers, D-Bus & Wayland power/idle monitors, ROI capturers, scroll recheck loop, and graceful `SIGINT`/`SIGTERM` flush |
-| `crates/recall-cli` | User-facing `recall` CLI (`search`, `ask`, `recent`, `stats`, `prune`, `ocr-test`, `npu-status`, `init-config`) |
+| `crates/recall-cli` | Interactive `ratatui` TUI (default when running bare `recall`) + CLI (`ask`, `search`, `embed`, `recent`, `stats`, `prune`, `ocr-test`, `npu-status`, `init-config`) |
 
 ---
 
@@ -88,7 +88,24 @@ recall npu-status
 
 ---
 
-## CLI Usage
+## TUI & CLI Usage
+
+### Interactive Terminal UI (`recall`)
+
+Running bare `recall` opens the interactive `ratatui` TUI with live FTS5 search, scrollable OCR preview, and non-blocking on-demand AMD XDNA 2 NPU modes:
+
+```bash
+recall
+```
+
+- **Type directly** to live-search via FTS5 (`↑`/`↓` navigate, `PgUp`/`PgDn` scroll preview)
+- **`Tab`** cycles modes: `FTS5 Search` → `NPU Semantic` (`embed-gemma:300m`) → `Ask NPU` (`qwen3.5:4b`)
+- **`Ctrl+A`** jumps directly to `Ask NPU` mode; **`Ctrl+S`** jumps to `NPU Semantic` mode (`Enter` runs on-demand NPU with spinner and unloads memory when done)
+- **`Ctrl+O`** toggles `OCR-only` filter; **`Ctrl+F`** cycles application filters; **`Esc`** / **`Ctrl+C`** quits
+
+### Direct Terminal CLI (No TUI)
+
+All subcommands (`recall ask`, `recall search`, `recall embed`, etc.) run directly in the terminal without launching the TUI:
 
 ### Full-Text & Hybrid Semantic Search
 
