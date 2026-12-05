@@ -18,7 +18,7 @@
 - **Active-Window ROI + Two-Stage Deduplication:** Captures only the focused window region, skips unchanged frames via 64-bit perceptual `dhash` (~11 ms), and extracts only newly scrolled lines via 64-bit `SimHash` + line diff (`extract_new_lines`).
 - **Developer-Friendly Filtering & Privacy:** Skips OCR entirely for blacklisted apps (IDEs, terminals, password managers, desktop panels) and private/incognito window titles — recording lightweight metadata only. Strips embedded source code blocks from browser/document OCR text via a heuristic `CodeFilter`.
 - **Fast Multilingual OCR (Zero iGPU Wakeups):** Uses SIMD (`fast_image_resize`) static-shape preprocessing, OpenCV-free DBNet box extraction, and dynamic ONNX Runtime (`ort`) with PP-OCRv4 detection + PP-OCRv5 Latin recognition (full diacritic/Turkish support) targeting AMD `VitisAIExecutionProvider` (`Target::X2`) with automatic low-power CPU fallback.
-- **On-Demand AMD XDNA 2 NPU RAG & VLM (`0 MB` Idle LLM RAM):** `recall ask` queries SQLite FTS5 with stem-aware keyword retrieval and dynamically spawns a local FastFlowLM (`flm serve`) NPU session (`qwen3.5:4b` or `gemma3:1b`), then unloads it immediately after answering so zero LLM memory is held at rest. Also supports multimodal NPU VLM OCR (`--vlm` or `ocr.provider = "flm-vlm"`).
+- **On-Demand AMD XDNA 2 NPU Semantic Search, RAG & VLM (`0 MB` Idle LLM RAM):** `recall embed` indexes OCR captures into 768-d normalized `f32` vectors using `embed-gemma:300m` on the XDNA 2 NPU, powering cross-lingual hybrid search (`recall search --semantic`, FTS5 + cosine RRF). `recall ask` dynamically spawns a local FastFlowLM (`flm serve`) NPU session (`qwen3.5:4b` + `embed-gemma:300m`), stitches multi-slide sessions chronologically, and unloads NPU memory immediately afterward. Also supports multimodal NPU VLM OCR (`--vlm` or `ocr.provider = "flm-vlm"`).
 - **SSD-Friendly Storage:** Buffers records in RAM and commits in batched SQLite `WAL` transactions with an `FTS5` index (`unicode61 remove_diacritics 2` + dotless-`ı` folding) and automatic retention pruning.
 
 ---
@@ -90,18 +90,24 @@ recall npu-status
 
 ## CLI Usage
 
-### Full-Text Search & History
+### Full-Text & Hybrid Semantic Search
 
 ```bash
-# Diacritic-insensitive full-text search
+# Diacritic-insensitive full-text search (FTS5)
 recall search "quarterly report"
+
+# Index OCR captures into 768-d NPU semantic vectors (on-demand embed-gemma:300m)
+recall embed
+
+# Hybrid semantic + FTS5 search (cross-lingual: e.g. Turkish query over English slides)
+recall search "istatistik dersi" --semantic --since 7d
 
 # Filter by application, time window, and output format
 recall search "architecture" --app brave --since 7d --limit 15
 recall search "invoice" --since 24h --full
 recall search "meeting" --json
 
-# Recent captures, DB stats, and manual cleanup
+# Recent captures, DB stats (including embedding coverage), and manual cleanup
 recall recent --limit 20
 recall stats
 recall prune --older-than 30d
