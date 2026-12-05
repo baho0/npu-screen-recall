@@ -158,32 +158,91 @@ impl EphemeralFlmGuard {
     /// Spawns a temporary `flm serve <model>` on a free localhost port with an 8192-token
     /// context window and waits until `/v1/models` responds HTTP 200.
     pub fn start(model: &str, power_mode: &str, startup_timeout_secs: u64) -> Result<Self> {
-        let model_norm = model.trim().to_lowercase();
+        Self::start_with_options(Some(model), None, power_mode, startup_timeout_secs)
+    }
+
+    /// Spawns a temporary embedding-only `flm serve -e <embed_model>` on AMD XDNA 2 NPU.
+    pub fn start_embedding(
+        embed_model: &str,
+        power_mode: &str,
+        startup_timeout_secs: u64,
+    ) -> Result<Self> {
+        Self::start_with_options(None, Some(embed_model), power_mode, startup_timeout_secs)
+    }
+
+    /// Spawns a temporary `flm serve <chat_model> -e <embed_model>` serving BOTH chat and
+    /// embeddings on AMD XDNA 2 NPU within a single on-demand process.
+    pub fn start_with_embedding(
+        chat_model: &str,
+        embed_model: &str,
+        power_mode: &str,
+        startup_timeout_secs: u64,
+    ) -> Result<Self> {
+        Self::start_with_options(
+            Some(chat_model),
+            Some(embed_model),
+            power_mode,
+            startup_timeout_secs,
+        )
+    }
+
+    fn start_with_options(
+        chat_model: Option<&str>,
+        embed_model: Option<&str>,
+        power_mode: &str,
+        startup_timeout_secs: u64,
+    ) -> Result<Self> {
         let port = pick_free_local_port()?;
         let start = Instant::now();
 
+        let mut args: Vec<String> = vec!["serve".to_string()];
+        let label = match (chat_model, embed_model) {
+            (Some(c), Some(e)) => {
+                let cn = c.trim().to_lowercase();
+                let en = e.trim().to_lowercase();
+                args.push(cn.clone());
+                args.push("-e".to_string());
+                args.push(en.clone());
+                args.push("--ctx-len".to_string());
+                args.push("8192".to_string());
+                format!("{cn}+{en}")
+            }
+            (Some(c), None) => {
+                let cn = c.trim().to_lowercase();
+                args.push(cn.clone());
+                args.push("--ctx-len".to_string());
+                args.push("8192".to_string());
+                cn
+            }
+            (None, Some(e)) => {
+                let en = e.trim().to_lowercase();
+                args.push("-e".to_string());
+                args.push(en.clone());
+                en
+            }
+            (None, None) => bail!("Either chat_model or embed_model must be provided"),
+        };
+
+        args.extend([
+            "--pmode".to_string(),
+            power_mode.to_string(),
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            port.to_string(),
+            "--cors".to_string(),
+            "0".to_string(),
+        ]);
+
         let mut child = Command::new("flm")
-            .args([
-                "serve",
-                &model_norm,
-                "--pmode",
-                power_mode,
-                "--ctx-len",
-                "8192",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--cors",
-                "0",
-            ])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| {
                 format!(
-                    "Failed to launch on-demand `flm serve {model_norm}` (is fastflowlm installed?)"
+                    "Failed to launch on-demand `flm serve` for {label} (is fastflowlm installed?)"
                 )
             })?;
 
@@ -193,20 +252,20 @@ impl EphemeralFlmGuard {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!(
-                    "On-demand `flm serve {model_norm}` exited prematurely ({status}). Check `flm check {model_norm}` and `recall npu-status`."
+                    "On-demand `flm serve` ({label}) exited prematurely ({status}). Check `flm list --filter installed` and `recall npu-status`."
                 );
             }
             if probe_client.is_healthy() {
                 let load_ms = start.elapsed().as_millis() as u64;
                 info!(
-                    model = %model_norm,
+                    model = %label,
                     port,
                     load_ms,
                     "On-demand FastFlowLM NPU server ready"
                 );
                 return Ok(Self {
                     child,
-                    model: model_norm,
+                    model: label,
                     port,
                     load_ms,
                 });
@@ -215,7 +274,7 @@ impl EphemeralFlmGuard {
                 let _ = child.kill();
                 let _ = child.wait();
                 bail!(
-                    "Timed out after {}s waiting for on-demand `flm serve {model_norm}` on port {port}",
+                    "Timed out after {}s waiting for on-demand `flm serve` ({label}) on port {port}",
                     deadline.as_secs()
                 );
             }
@@ -312,6 +371,92 @@ impl FlmClient {
             self.timeout.as_secs(),
         );
         Ok((ephemeral, Some(guard)))
+    }
+
+    /// Returns a ready `FlmClient` for embedding-only operations (`recall embed`, `recall search --semantic`).
+    pub fn ensure_embedding_ready(
+        &self,
+        embed_model: &str,
+        power_mode: &str,
+        allow_on_demand: bool,
+    ) -> Result<(FlmClient, Option<EphemeralFlmGuard>)> {
+        if self.is_healthy() {
+            // Probe whether the already-running server has an embedding model loaded
+            if self.embed(embed_model, "ping").is_ok() {
+                return Ok((self.clone(), None));
+            }
+        }
+        if !allow_on_demand {
+            bail!(
+                "No FastFlowLM embedding server running at {} (start with `flm serve -e {embed_model}` or enable flm.on_demand)",
+                self.endpoint
+            );
+        }
+        let guard = EphemeralFlmGuard::start_embedding(embed_model, power_mode, 45)?;
+        let ephemeral = FlmClient::new(
+            format!("http://127.0.0.1:{}", guard.port()),
+            self.timeout.as_secs(),
+        );
+        Ok((ephemeral, Some(guard)))
+    }
+
+    /// Returns a ready `FlmClient` serving both a chat model and an embedding model in one NPU session.
+    pub fn ensure_chat_and_embedding_ready(
+        &self,
+        chat_model: &str,
+        embed_model: &str,
+        power_mode: &str,
+        allow_on_demand: bool,
+    ) -> Result<(FlmClient, Option<EphemeralFlmGuard>)> {
+        if self.is_healthy() {
+            return Ok((self.clone(), None));
+        }
+        if !allow_on_demand {
+            bail!(
+                "No FastFlowLM server running at {} (start with `flm serve {chat_model} -e {embed_model}`)",
+                self.endpoint
+            );
+        }
+        let guard =
+            EphemeralFlmGuard::start_with_embedding(chat_model, embed_model, power_mode, 60)?;
+        let ephemeral = FlmClient::new(
+            format!("http://127.0.0.1:{}", guard.port()),
+            self.timeout.as_secs(),
+        );
+        Ok((ephemeral, Some(guard)))
+    }
+
+    /// Computes a dense embedding vector via `/v1/embeddings` on AMD XDNA 2 NPU.
+    pub fn embed(&self, model: &str, input: &str) -> Result<Vec<f32>> {
+        let model_norm = model.trim().to_lowercase();
+        let body = json!({
+            "model": model_norm,
+            "input": input
+        });
+        let resp = self.post_json("/v1/embeddings", &body)?;
+        extract_embedding_vector(&resp)
+    }
+
+    /// Computes a retrieval query embedding formatted for EmbeddingGemma.
+    pub fn embed_query(&self, model: &str, query: &str) -> Result<Vec<f32>> {
+        let formatted = format!("task: search result | query: {}", query.trim());
+        self.embed(model, &formatted)
+    }
+
+    /// Computes a document embedding formatted for EmbeddingGemma (safe length cap).
+    pub fn embed_document(&self, model: &str, title: &str, body: &str) -> Result<Vec<f32>> {
+        let clean_title: String = title.trim().chars().take(160).collect();
+        let clean_body: String = body
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.chars().filter(|c| c.is_alphanumeric()).count() >= 4)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(1800)
+            .collect();
+        let formatted = format!("title: {clean_title} | text: {clean_body}");
+        self.embed(model, &formatted)
     }
 
     /// Sends a text chat completion request to FastFlowLM (`/v1/chat/completions`).
@@ -466,6 +611,23 @@ fn extract_chat_content(resp: &Value) -> Result<String> {
     Ok(strip_think_tags(content).trim().to_string())
 }
 
+fn extract_embedding_vector(resp: &Value) -> Result<Vec<f32>> {
+    let arr = resp["data"][0]["embedding"]
+        .as_array()
+        .ok_or_else(|| anyhow!("Missing data[0].embedding array in FastFlowLM response"))?;
+    let mut vec = Vec::with_capacity(arr.len());
+    for v in arr {
+        let f = v
+            .as_f64()
+            .ok_or_else(|| anyhow!("Non-numeric value inside embedding vector"))?;
+        vec.push(f as f32);
+    }
+    if vec.is_empty() {
+        bail!("Empty embedding vector returned by FastFlowLM");
+    }
+    Ok(vec)
+}
+
 /// Strips optional `<think>...</think>` reasoning blocks emitted by Qwen3/3.5 models.
 pub fn strip_think_tags(raw: &str) -> String {
     let mut s = raw.to_string();
@@ -596,5 +758,15 @@ mod tests {
         let (status, body) = parse_http_response(raw).unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, b"{\"ok\":1}");
+    }
+
+    #[test]
+    fn extracts_embedding_vector_from_openai_json() {
+        let payload = json!({
+            "object": "list",
+            "data": [{ "object": "embedding", "index": 0, "embedding": [0.25, -0.5, 0.75] }]
+        });
+        let vec = extract_embedding_vector(&payload).unwrap();
+        assert_eq!(vec, vec![0.25, -0.5, 0.75]);
     }
 }
