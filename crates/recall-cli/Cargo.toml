@@ -12,7 +12,9 @@ path = "src/main.rs"
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 image.workspace = true
+ratatui.workspace = true
 recall-core = { path = "../recall-core" }
 recall-ocr = { path = "../recall-ocr" }
 serde.workspace = true
