@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use recall_core::code_filter::CodeFilter;
 use recall_core::config::Config;
 use recall_core::storage::Storage;
+use recall_core::vector::encode_embedding_f32;
 use recall_core::{SearchQuery, SearchResult, WindowSession};
 use recall_ocr::engine::{OcrEngine, OrtOcrEngine};
 use recall_ocr::{FlmClient, FlmVlmOcrEngine, NpuEnvironmentStatus, probe_npu_stack};
@@ -56,6 +57,18 @@ enum Commands {
         /// Show full OCR text instead of snippet
         #[arg(long)]
         full: bool,
+
+        /// Enable hybrid semantic search (FTS5 + AMD NPU vector cosine RRF)
+        #[arg(short = 'S', long)]
+        semantic: bool,
+
+        /// Minimum cosine similarity threshold for semantic vector hits
+        #[arg(long, default_value_t = 0.25)]
+        min_score: f32,
+
+        /// Disable automatic on-demand `flm serve -e` launch for --semantic
+        #[arg(long)]
+        no_on_demand: bool,
 
         /// Output results as JSON
         #[arg(long)]
@@ -163,6 +176,29 @@ enum Commands {
         #[arg(long)]
         show_context: bool,
     },
+
+    /// Compute and store semantic NPU embeddings (`embed-gemma:300m`) for unembedded OCR captures
+    Embed {
+        /// Maximum number of unembedded records to process in this run (0 = all)
+        #[arg(short = 'n', long, default_value_t = 0)]
+        limit: usize,
+
+        /// Commit batch size to SQLite WAL
+        #[arg(long, default_value_t = 32)]
+        batch_size: usize,
+
+        /// Override FastFlowLM embedding model tag (defaults to flm.embed_model)
+        #[arg(short, long)]
+        model: Option<String>,
+
+        /// FastFlowLM server URL
+        #[arg(long)]
+        flm_url: Option<String>,
+
+        /// Disable automatic on-demand `flm serve -e` launch
+        #[arg(long)]
+        no_on_demand: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -194,21 +230,60 @@ fn main() -> Result<()> {
             until,
             limit,
             full,
+            semantic,
+            min_score,
+            no_on_demand,
             json,
         } => {
             let storage = Storage::open(&db_path)?;
             let now = Utc::now().timestamp();
             let since_ts = since.as_deref().map(|s| parse_time_spec(s, now)).transpose()?;
             let until_ts = until.as_deref().map(|s| parse_time_spec(s, now)).transpose()?;
+            let query_str = query.join(" ");
 
-            let results = storage.search(&SearchQuery {
-                query: query.join(" "),
-                app_id: app,
-                since_ts,
-                until_ts,
-                limit,
-                ocr_only: false,
-            })?;
+            let results = if semantic && !query_str.trim().is_empty() {
+                let stats = storage.stats()?;
+                if stats.captures_with_embedding == 0 {
+                    bail!(
+                        "No semantic embeddings indexed yet ({} OCR captures). Run `recall embed` first.",
+                        stats.captures_with_ocr
+                    );
+                }
+                let embed_model = cfg.flm.embed_model.clone();
+                let base_client = FlmClient::new(cfg.flm.endpoint.clone(), cfg.flm.timeout_secs);
+                let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
+                if !base_client.is_healthy() && allow_on_demand && !json {
+                    eprintln!("[npu] Loading {embed_model} on AMD XDNA 2 NPU (on-demand)...");
+                }
+                let (client, guard) = base_client.ensure_embedding_ready(
+                    &embed_model,
+                    &cfg.flm.power_mode,
+                    allow_on_demand,
+                )?;
+                let qvec = client.embed_query(&embed_model, &query_str)?;
+                drop(guard);
+                storage.hybrid_search(
+                    &SearchQuery {
+                        query: query_str,
+                        app_id: app,
+                        since_ts,
+                        until_ts,
+                        limit,
+                        ocr_only: true,
+                    },
+                    &qvec,
+                    min_score,
+                )?
+            } else {
+                storage.search(&SearchQuery {
+                    query: query_str,
+                    app_id: app,
+                    since_ts,
+                    until_ts,
+                    limit,
+                    ocr_only: false,
+                })?
+            };
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&results)?);
@@ -278,6 +353,10 @@ fn main() -> Result<()> {
             println!("Database size     : {:.2} MiB", stats.db_size_bytes as f64 / (1024.0 * 1024.0));
             println!("Total captures    : {}", stats.total_captures);
             println!("With OCR text     : {}", stats.captures_with_ocr);
+            println!(
+                "With embeddings   : {} / {}",
+                stats.captures_with_embedding, stats.captures_with_ocr
+            );
             println!("Distinct apps     : {}", stats.distinct_apps);
             if let Some(oldest) = stats.oldest_timestamp {
                 println!("Oldest record     : {}", format_local_ts(oldest));
@@ -472,23 +551,75 @@ fn main() -> Result<()> {
                 Vec::new()
             };
 
-            // Prepare the NPU client ONCE (reused for both cross-lingual routing & final synthesis)
+            // Prepare the NPU client ONCE (reused for embeddings, routing & final synthesis)
+            let db_stats = storage.stats()?;
+            let use_embeddings = db_stats.captures_with_embedding > 0;
             let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
             let model_tag = model
                 .unwrap_or_else(|| cfg.flm.chat_model.clone())
                 .trim()
                 .to_lowercase();
+            let embed_model = cfg.flm.embed_model.trim().to_lowercase();
             let base_client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
             let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
 
             if !base_client.is_healthy() && allow_on_demand {
-                eprintln!("[npu] Loading {model_tag} on AMD XDNA 2 NPU (on-demand)...");
+                if use_embeddings {
+                    eprintln!(
+                        "[npu] Loading {model_tag} + {embed_model} on AMD XDNA 2 NPU (on-demand)..."
+                    );
+                } else {
+                    eprintln!("[npu] Loading {model_tag} on AMD XDNA 2 NPU (on-demand)...");
+                }
             }
-            let (client, guard) =
-                base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?;
+            let (client, guard) = if use_embeddings {
+                base_client.ensure_chat_and_embedding_ready(
+                    &model_tag,
+                    &embed_model,
+                    &cfg.flm.power_mode,
+                    allow_on_demand,
+                )?
+            } else {
+                base_client.ensure_ready(&model_tag, &cfg.flm.power_mode, allow_on_demand)?
+            };
 
-            // 2) Cross-lingual & session-aware NPU routing when FTS5 had 0 hits (e.g. Turkish
-            //    question over English slides) or user asks to summarize a whole session/lecture.
+            // 1b) Hybrid semantic vector search on AMD XDNA 2 NPU when embeddings are indexed
+            let mut semantic_hits: Vec<SearchResult> = Vec::new();
+            if use_embeddings {
+                if let Ok(qvec) = client.embed_query(&embed_model, &question_text) {
+                    if let Ok(vhits) = storage.vector_search(
+                        &qvec,
+                        app.as_deref(),
+                        since_ts,
+                        until_ts,
+                        fetch_limit,
+                        0.25,
+                    ) {
+                        semantic_hits = vhits
+                            .into_iter()
+                            .filter(|h| allow_hit(&h.app_id, h.window_title.as_deref().unwrap_or("")))
+                            .collect();
+                        if !semantic_hits.is_empty() {
+                            eprintln!(
+                                "[recall] Semantic vector hits: {} (top score: {:.3})",
+                                semantic_hits.len(),
+                                semantic_hits[0].rank
+                            );
+                            // Merge semantic hits at the front so cross-lingual matches rank high
+                            let mut merged = semantic_hits.clone();
+                            for h in hits {
+                                if !merged.iter().any(|e| e.id == h.id) {
+                                    merged.push(h);
+                                }
+                            }
+                            hits = merged;
+                        }
+                    }
+                }
+            }
+
+            // 2) Cross-lingual & session-aware NPU routing when FTS5/vector had no hits
+            //    or user asks to summarize a whole session/lecture.
             let sessions: Vec<WindowSession> = storage
                 .list_sessions(app.as_deref(), since_ts, until_ts, 20)?
                 .into_iter()
@@ -498,7 +629,10 @@ fn main() -> Result<()> {
             let mut routed_sessions: Vec<WindowSession> = Vec::new();
             let mut expanded_keywords: Vec<String> = raw_keywords.clone();
 
-            if query.is_none() && (hits.is_empty() || is_summary_question(&question_text)) && !sessions.is_empty() {
+            if query.is_none()
+                && (hits.is_empty() || (semantic_hits.is_empty() && is_summary_question(&question_text)))
+                && !sessions.is_empty()
+            {
                 if let Ok(plan) = route_question_with_npu(&client, &model_tag, &question_text, &sessions) {
                     if !plan.keywords.is_empty() {
                         eprintln!("[recall] Expanded keywords: {}", plan.keywords.join(", "));
@@ -660,6 +794,91 @@ Sadece kayıtlardaki bilgilere dayan; uydurma yapma ve bu talimatı tekrarlama. 
             }
             drop(guard);
             println!("{answer}");
+            Ok(())
+        }
+        Commands::Embed {
+            limit,
+            batch_size,
+            model,
+            flm_url,
+            no_on_demand,
+        } => {
+            let mut storage = Storage::open(&db_path)?;
+            let fetch_cap = if limit == 0 { 100_000 } else { limit };
+            let pending: Vec<(i64, String, String, String)> = storage
+                .list_unembedded_ocr_records(fetch_cap)?
+                .into_iter()
+                .filter(|(_, app_id, title, _)| {
+                    !cfg.is_app_blacklisted(app_id) && !cfg.is_title_blacklisted(title)
+                })
+                .collect();
+
+            if pending.is_empty() {
+                println!("All non-blacklisted OCR captures already have semantic embeddings.");
+                return Ok(());
+            }
+
+            let embed_model = model
+                .unwrap_or_else(|| cfg.flm.embed_model.clone())
+                .trim()
+                .to_lowercase();
+            let endpoint = flm_url.unwrap_or_else(|| cfg.flm.endpoint.clone());
+            let base_client = FlmClient::new(endpoint, cfg.flm.timeout_secs);
+            let allow_on_demand = cfg.flm.on_demand && !no_on_demand;
+
+            if !base_client.is_healthy() && allow_on_demand {
+                eprintln!("[npu] Loading {embed_model} on AMD XDNA 2 NPU (on-demand)...");
+            }
+            let (client, guard) = base_client.ensure_embedding_ready(
+                &embed_model,
+                &cfg.flm.power_mode,
+                allow_on_demand,
+            )?;
+
+            let total = pending.len();
+            let bsize = batch_size.max(1);
+            let start = std::time::Instant::now();
+            let mut embedded_count = 0usize;
+            let mut failed_count = 0usize;
+            let mut batch: Vec<(i64, Vec<u8>)> = Vec::with_capacity(bsize);
+
+            eprintln!("[embed] Computing {total} NPU embeddings with {embed_model}...");
+            for (idx, (id, _app_id, title, ocr_text)) in pending.into_iter().enumerate() {
+                match client.embed_document(&embed_model, &title, &ocr_text) {
+                    Ok(vec) => {
+                        batch.push((id, encode_embedding_f32(&vec)));
+                        embedded_count += 1;
+                    }
+                    Err(e) => {
+                        failed_count += 1;
+                        eprintln!("[embed] Warning: failed id={id}: {e}");
+                    }
+                }
+                if batch.len() >= bsize {
+                    storage.update_embeddings_batch(&batch)?;
+                    batch.clear();
+                    eprintln!(
+                        "[embed] Progress: {}/{} ({:.1}s elapsed)",
+                        idx + 1,
+                        total,
+                        start.elapsed().as_secs_f64()
+                    );
+                }
+            }
+            if !batch.is_empty() {
+                storage.update_embeddings_batch(&batch)?;
+            }
+
+            drop(guard);
+            let secs = start.elapsed().as_secs_f64();
+            let rate = if secs > 0.0 {
+                embedded_count as f64 / secs
+            } else {
+                0.0
+            };
+            println!(
+                "Embedded {embedded_count}/{total} capture(s) in {secs:.1}s ({rate:.1} docs/s, failed={failed_count}). NPU memory unloaded."
+            );
             Ok(())
         }
     }
