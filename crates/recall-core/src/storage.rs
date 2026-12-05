@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -5,6 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{debug, info};
 
+use crate::vector::{cosine_similarity_bytes, l2_normalize, rrf_fuse};
 use crate::{CaptureRecord, DbStats, SearchQuery, SearchResult, WindowSession};
 
 const SCHEMA_SQL: &str = r#"
@@ -369,6 +371,172 @@ impl Storage {
         Ok(out)
     }
 
+    /// Returns `(id, app_id, window_title, ocr_text)` for OCR-bearing captures that do not yet
+    /// have a stored semantic embedding vector.
+    pub fn list_unembedded_ocr_records(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, String)>> {
+        let lim = limit.max(1) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, app_id, COALESCE(window_title, ''), ocr_text
+             FROM captures
+             WHERE ocr_text IS NOT NULL
+               AND LENGTH(TRIM(ocr_text)) > 0
+               AND embedding IS NULL
+             ORDER BY timestamp DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![lim], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Writes normalized `f32` embedding BLOBs in a single SQLite WAL transaction.
+    pub fn update_embeddings_batch(&mut self, pairs: &[(i64, Vec<u8>)]) -> Result<usize> {
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare_cached("UPDATE captures SET embedding = ?1 WHERE id = ?2")?;
+            for (id, blob) in pairs {
+                stmt.execute(params![blob, id])?;
+            }
+        }
+        tx.commit()?;
+        debug!(count = pairs.len(), "Updated semantic embedding batch in SQLite");
+        Ok(pairs.len())
+    }
+
+    /// Semantic vector search over stored `captures.embedding` BLOBs using zero-allocation
+    /// cosine similarity (dot product of L2-normalized vectors).
+    pub fn vector_search(
+        &self,
+        query_vec: &[f32],
+        app_id: Option<&str>,
+        since_ts: Option<i64>,
+        until_ts: Option<i64>,
+        limit: usize,
+        min_score: f32,
+    ) -> Result<Vec<SearchResult>> {
+        if query_vec.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query_norm = l2_normalize(query_vec);
+        let lim = limit.max(1);
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, timestamp, app_id, window_title, ocr_text, embedding
+             FROM captures
+             WHERE embedding IS NOT NULL
+               AND (?1 IS NULL OR LOWER(app_id) LIKE '%' || LOWER(?1) || '%')
+               AND (?2 IS NULL OR timestamp >= ?2)
+               AND (?3 IS NULL OR timestamp <= ?3)",
+        )?;
+
+        let mut scored: Vec<(f32, SearchResult)> = Vec::new();
+        let rows = stmt.query_map(params![app_id, since_ts, until_ts], |r| {
+            let blob: Vec<u8> = r.get(5)?;
+            let score = cosine_similarity_bytes(&query_norm, &blob);
+            if score < min_score {
+                return Ok(None);
+            }
+            let title: Option<String> = r.get(3)?;
+            let ocr_text: Option<String> = r.get(4)?;
+            let snippet = ocr_text
+                .as_deref()
+                .map(|s| truncate_chars(s, 180))
+                .filter(|s| !s.is_empty())
+                .or_else(|| title.clone())
+                .unwrap_or_default();
+            Ok(Some((
+                score,
+                SearchResult {
+                    id: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    app_id: r.get(2)?,
+                    window_title: title,
+                    ocr_text,
+                    snippet,
+                    rank: score as f64,
+                },
+            )))
+        })?;
+
+        for row in rows {
+            if let Some(hit) = row? {
+                scored.push(hit);
+            }
+        }
+
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.truncate(lim);
+        Ok(scored.into_iter().map(|(_, r)| r).collect())
+    }
+
+    /// Hybrid search combining lexical SQLite FTS5 and semantic vector search via
+    /// Reciprocal Rank Fusion (RRF, k = 60).
+    pub fn hybrid_search(
+        &self,
+        q: &SearchQuery,
+        query_vec: &[f32],
+        min_vec_score: f32,
+    ) -> Result<Vec<SearchResult>> {
+        let final_limit = if q.limit == 0 { 20 } else { q.limit };
+        let candidate_limit = (final_limit * 3).max(30);
+
+        let fts_hits = if !q.query.trim().is_empty() {
+            let mut fts_q = q.clone();
+            fts_q.limit = candidate_limit;
+            self.search(&fts_q).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let vec_hits = self.vector_search(
+            query_vec,
+            q.app_id.as_deref(),
+            q.since_ts,
+            q.until_ts,
+            candidate_limit,
+            min_vec_score,
+        )?;
+
+        let fts_ids: Vec<i64> = fts_hits.iter().map(|h| h.id).collect();
+        let vec_ids: Vec<i64> = vec_hits.iter().map(|h| h.id).collect();
+        let fused = rrf_fuse(&fts_ids, &vec_ids, 60.0, final_limit);
+
+        let mut by_id: HashMap<i64, SearchResult> = HashMap::new();
+        for h in vec_hits {
+            by_id.insert(h.id, h);
+        }
+        // Prefer FTS hit when both exist so highlighted snippet is preserved
+        for h in fts_hits {
+            by_id.insert(h.id, h);
+        }
+
+        let mut results = Vec::with_capacity(fused.len());
+        for (id, rrf_score) in fused {
+            if let Some(mut hit) = by_id.remove(&id) {
+                hit.rank = rrf_score;
+                results.push(hit);
+            }
+        }
+        Ok(results)
+    }
+
     /// Deletes records older than `cutoff_unix_ts` and returns the deleted row count.
     pub fn prune_before(&mut self, cutoff_unix_ts: i64) -> Result<usize> {
         let deleted = self
@@ -382,16 +550,18 @@ impl Storage {
     }
 
     pub fn stats(&self) -> Result<DbStats> {
-        let (total_captures, captures_with_ocr, distinct_apps, oldest_timestamp, newest_timestamp): (
-            i64,
-            i64,
-            i64,
-            Option<i64>,
-            Option<i64>,
-        ) = self.conn.query_row(
+        let (
+            total_captures,
+            captures_with_ocr,
+            captures_with_embedding,
+            distinct_apps,
+            oldest_timestamp,
+            newest_timestamp,
+        ): (i64, i64, i64, i64, Option<i64>, Option<i64>) = self.conn.query_row(
             "SELECT
                 COUNT(*),
                 SUM(CASE WHEN ocr_text IS NOT NULL AND LENGTH(TRIM(ocr_text)) > 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN embedding IS NOT NULL AND LENGTH(embedding) > 0 THEN 1 ELSE 0 END),
                 COUNT(DISTINCT app_id),
                 MIN(timestamp),
                 MAX(timestamp)
@@ -401,9 +571,10 @@ impl Storage {
                 Ok((
                     r.get(0)?,
                     r.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                    r.get(2)?,
+                    r.get::<_, Option<i64>>(2)?.unwrap_or(0),
                     r.get(3)?,
                     r.get(4)?,
+                    r.get(5)?,
                 ))
             },
         )?;
@@ -429,6 +600,7 @@ impl Storage {
         Ok(DbStats {
             total_captures: total_captures as u64,
             captures_with_ocr: captures_with_ocr as u64,
+            captures_with_embedding: captures_with_embedding as u64,
             distinct_apps: distinct_apps as u64,
             oldest_timestamp,
             newest_timestamp,
@@ -622,5 +794,35 @@ mod tests {
             .expect("ocr_only recent");
         assert_eq!(ocr_recent.len(), 1);
         assert_eq!(ocr_recent[0].app_id, "obsidian");
+
+        // Vector embedding backfill + hybrid RRF search
+        let unembedded = storage.list_unembedded_ocr_records(10).expect("unembedded");
+        assert_eq!(unembedded.len(), 1);
+        let id = unembedded[0].0;
+        let emb = crate::vector::encode_embedding_f32(&[0.9, 0.1, 0.0, 0.0]);
+        assert_eq!(storage.update_embeddings_batch(&[(id, emb)]).unwrap(), 1);
+        assert!(storage.list_unembedded_ocr_records(10).unwrap().is_empty());
+
+        let vec_hits = storage
+            .vector_search(&[1.0, 0.0, 0.0, 0.0], None, None, None, 5, 0.5)
+            .expect("vector search");
+        assert_eq!(vec_hits.len(), 1);
+        assert_eq!(vec_hits[0].id, id);
+
+        let hybrid = storage
+            .hybrid_search(
+                &SearchQuery {
+                    query: "unrelated_keyword".into(),
+                    limit: 5,
+                    ocr_only: true,
+                    ..Default::default()
+                },
+                &[1.0, 0.0, 0.0, 0.0],
+                0.5,
+            )
+            .expect("hybrid search");
+        assert_eq!(hybrid.len(), 1);
+        assert_eq!(hybrid[0].id, id);
+        assert_eq!(storage.stats().unwrap().captures_with_embedding, 1);
     }
 }

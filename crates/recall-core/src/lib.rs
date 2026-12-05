@@ -2,6 +2,7 @@ pub mod code_filter;
 pub mod config;
 pub mod dedup;
 pub mod storage;
+pub mod vector;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +79,7 @@ pub struct WindowSession {
 pub struct DbStats {
     pub total_captures: u64,
     pub captures_with_ocr: u64,
+    pub captures_with_embedding: u64,
     pub distinct_apps: u64,
     pub oldest_timestamp: Option<i64>,
     pub newest_timestamp: Option<i64>,

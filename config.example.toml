@@ -148,6 +148,7 @@ cpu_threads = 2
 endpoint = "http://127.0.0.1:52625"
 chat_model = "qwen3.5:4b"
 vlm_model = "qwen3.5:4b"
+embed_model = "embed-gemma:300m"
 on_demand = true
 power_mode = "balanced"
 timeout_secs = 120
