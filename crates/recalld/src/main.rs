@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::capture::{ScreenCapturer, build_capturer};
+use crate::capture::{ScreenCapturer, build_capturer, crop_top_bar};
 use crate::power_idle::spawn_power_idle_monitor;
 use crate::watcher::{CompositorKind, cleanup_kwin_watcher, run_watcher};
 
@@ -326,6 +326,7 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
+                let img = crop_top_bar(img, config.crop_top_px_for_app(&win.app_id));
                 let curr_dhash = compute_dhash_rgb(&img);
                 if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
                     if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
@@ -409,6 +410,7 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
+                let img = crop_top_bar(img, config.crop_top_px_for_app(&win.app_id));
                 let curr_dhash = compute_dhash_rgb(&img);
                 info!(
                     app_id = %win.app_id,

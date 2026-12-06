@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use image::{Rgb, RgbImage};
+use image::{Rgb, RgbImage, imageops};
 use recall_core::WindowInfo;
 use tracing::{debug, info, warn};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
@@ -423,4 +423,32 @@ fn decode_shm_to_rgb(
         }
     }
     Ok(img)
+}
+
+/// Safely crops `top_px` pixels off the top of a window capture (e.g. browser tab + address bars),
+/// preserving the original image if cropping would leave less than 120px of height.
+pub fn crop_top_bar(img: RgbImage, top_px: u32) -> RgbImage {
+    if top_px == 0 || img.height() <= top_px.saturating_add(120) {
+        return img;
+    }
+    let new_h = img.height() - top_px;
+    imageops::crop_imm(&img, 0, top_px, img.width(), new_h).to_image()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crop_top_bar_trims_browser_chrome_safely() {
+        let big = RgbImage::new(1920, 1080);
+        let cropped = crop_top_bar(big, 92);
+        assert_eq!(cropped.width(), 1920);
+        assert_eq!(cropped.height(), 988);
+
+        // Small dialog window should not be over-cropped
+        let small = RgbImage::new(400, 180);
+        let kept = crop_top_bar(small, 92);
+        assert_eq!(kept.height(), 180);
+    }
 }

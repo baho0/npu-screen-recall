@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -116,14 +117,32 @@ pub struct CaptureConfig {
     pub backend: String,
     pub dhash_threshold: u32,
     pub queue_capacity: usize,
+    /// Optional global top pixels to crop from captured window ROIs (default 0)
+    pub crop_top_px: u32,
+    /// Per-application top-bar crop in pixels (substring match on app_id) to strip
+    /// browser tab/address bars before dhash & OCR.
+    pub app_crop_top_px: BTreeMap<String, u32>,
 }
 
 impl Default for CaptureConfig {
     fn default() -> Self {
+        let mut app_crop_top_px = BTreeMap::new();
+        for (app, px) in [
+            ("brave", 92),
+            ("chromium", 92),
+            ("google-chrome", 92),
+            ("vivaldi", 92),
+            ("firefox", 88),
+            ("zen", 88),
+        ] {
+            app_crop_top_px.insert(app.to_string(), px);
+        }
         Self {
             backend: "auto".to_string(),
             dhash_threshold: 4,
             queue_capacity: 2,
+            crop_top_px: 0,
+            app_crop_top_px,
         }
     }
 }
@@ -333,6 +352,21 @@ impl Config {
             !k.is_empty() && needle.contains(&k)
         })
     }
+
+    /// Returns the number of top pixels to crop for a given `app_id` (e.g. stripping
+    /// browser tab + address bars before dhash and OCR).
+    pub fn crop_top_px_for_app(&self, app_id: &str) -> u32 {
+        let needle = app_id.trim().to_lowercase();
+        if !needle.is_empty() {
+            for (pattern, &px) in &self.capture.app_crop_top_px {
+                let p = pattern.trim().to_lowercase();
+                if !p.is_empty() && needle.contains(&p) {
+                    return px;
+                }
+            }
+        }
+        self.capture.crop_top_px
+    }
 }
 
 #[cfg(test)]
@@ -351,5 +385,8 @@ mod tests {
         assert!(!cfg.is_app_blacklisted("firefox"));
         assert!(cfg.is_title_blacklisted("Mozilla Firefox (Private Browsing)"));
         assert!(cfg.is_title_blacklisted("Banka Şifre Yenileme"));
+        assert_eq!(cfg.crop_top_px_for_app("com.brave.Browser"), 92);
+        assert_eq!(cfg.crop_top_px_for_app("firefox"), 88);
+        assert_eq!(cfg.crop_top_px_for_app("org.kde.okular"), 0);
     }
 }

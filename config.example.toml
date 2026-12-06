@@ -47,6 +47,18 @@ dhash_threshold = 4
 # OCR işçisine giden sınırlı kanal (bounded channel) kapasitesi (backpressure)
 queue_capacity = 2
 
+# Genel üst kırpma (piksel, 0 = kapalı)
+crop_top_px = 0
+
+# Uygulama bazlı üst çubuk kırpma (tarayıcı sekme + adres çubuğu gürültüsünü OCR öncesi keser)
+[capture.app_crop_top_px]
+brave = 92
+chromium = 92
+google-chrome = 92
+vivaldi = 92
+firefox = 88
+zen = 88
+
 [filter]
 # Kara liste: bu app_id değerleri için OCR yapılmaz, yalnızca pencere başlığı kaydedilir
 # (küçük harf / alt dize eşleşmesi uygulanır)
