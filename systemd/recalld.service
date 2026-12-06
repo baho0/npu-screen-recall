@@ -1,6 +1,6 @@
 [Unit]
 Description=npu-screen-recall — Event-driven Wayland screen recall & NPU OCR daemon
-Documentation=https://github.com/baho/npu-screen-recall
+Documentation=https://github.com/baho0/npu-screen-recall
 After=graphical-session.target dbus.service
 PartOf=graphical-session.target
 

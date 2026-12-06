@@ -10,6 +10,10 @@ All notable changes to `npu-screen-recall` are documented in this file.
   - Atomic `windowId` verification against KWin's `CaptureActiveWindow` metadata prevents Alt+Tab mislabeling races.
   - Supports Qt6 `QImage::Format` 8-bit (`RGB32`, `ARGB32`, `RGBA8888`, `RGB888`, `BGR888`) and 10-bit HDR (`BGR30`, `RGB30`) pixel buffers.
   - `capture.backend = "auto"` on KDE uses `kde-kwin-screenshot2` first and transparently falls back to `spectacle` only if KWin denies access or lacks the interface.
+- **Arch Linux AUR Packaging & Automated Release Binaries:**
+  - Added `packaging/aur/npu-screen-recall-git` (`PKGBUILD`, `.SRCINFO`, and post-install hook) installing binaries to `/usr/bin` and the systemd user unit to `/usr/lib/systemd/user/recalld.service`.
+  - Enhanced `scripts/download_models.sh` with `--user`, `--dir <path>`, and automatic user-data fallback when invoked from a read-only system install (`/usr/share/npu-screen-recall`).
+  - Added `.github/workflows/release.yml` to build, test, strip, checksum (`SHA256SUMS.txt`), and publish `x86_64-unknown-linux-gnu` release tarballs automatically on `v*` tags.
 
 ## [0.1.0] - 2026-12-06
 

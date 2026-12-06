@@ -121,6 +121,8 @@ flowchart TD
 
 ## Quick Start
 
+### From Source (Recommended)
+
 ```bash
 # 1. Clone the repository
 git clone https://github.com/baho0/npu-screen-recall.git
@@ -141,6 +143,24 @@ systemctl --user enable --now recalld.service
 # 6. Verify AMD XDNA 2 NPU, XRT, FastFlowLM models, and OCR readiness
 recall npu-status
 ```
+
+### Arch Linux (`PKGBUILD`)
+
+Build and install locally with `makepkg` using the included [`packaging/aur/npu-screen-recall-git`](packaging/aur/npu-screen-recall-git) recipe:
+
+```bash
+cd packaging/aur/npu-screen-recall-git
+makepkg -si
+
+# Fetch PP-OCR models + ONNX Runtime into ~/.local/share/npu-screen-recall/models
+/usr/share/npu-screen-recall/scripts/download_models.sh --with-ort --user
+recall init-config
+systemctl --user enable --now recalld.service
+```
+
+### Pre-Built Release Archives
+
+Tagged releases (`v0.2.0+`) automatically publish `x86_64-unknown-linux-gnu` tarballs + `SHA256SUMS.txt` on the [GitHub Releases](https://github.com/baho0/npu-screen-recall/releases) page via [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 > **Optional NPU models (FastFlowLM):**
 > ```bash
@@ -271,7 +291,7 @@ journalctl --user -u recalld.service -f
 - [x] Interactive Tokyo-Night `ratatui` TUI (`recall`) + direct CLI subcommands
 - [x] Native KDE Plasma 6 `org.kde.KWin.ScreenShot2` zero-disk D-Bus pipe capture (eliminating `spectacle` subprocesses & temp files)
 - [ ] Pluggable OpenAI-compatible local LLM backend (`ollama`, `llama.cpp`) for non-XDNA hardware
-- [ ] AUR `PKGBUILD` (`npu-screen-recall-git`) & automated GitHub release binaries
+- [x] AUR `PKGBUILD` (`packaging/aur/npu-screen-recall-git`) & automated GitHub release binaries (`.github/workflows/release.yml`)
 
 ---
 

@@ -2,9 +2,52 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODELS_DIR="${ROOT_DIR}/models"
-ORT_DIR="${MODELS_DIR}/ort"
+USER_MODELS_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/npu-screen-recall/models"
 
+WITH_ORT=0
+MODELS_DIR=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --with-ort)
+      WITH_ORT=1
+      shift
+      ;;
+    --user)
+      MODELS_DIR="${USER_MODELS_DIR}"
+      shift
+      ;;
+    --dir)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --dir requires a path argument" >&2
+        exit 1
+      fi
+      MODELS_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--with-ort] [--user | --dir <path>]"
+      echo "  --with-ort   Also download CPU libonnxruntime.so from PyPI"
+      echo "  --user       Install models directly to ${USER_MODELS_DIR}"
+      echo "  --dir <path> Install models into a custom directory"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z "${MODELS_DIR}" ]]; then
+  if [[ -w "${ROOT_DIR}" ]]; then
+    MODELS_DIR="${ROOT_DIR}/models"
+  else
+    MODELS_DIR="${USER_MODELS_DIR}"
+  fi
+fi
+
+ORT_DIR="${MODELS_DIR}/ort"
 mkdir -p "${MODELS_DIR}"
 
 if [[ ! -f "${MODELS_DIR}/ppocrv4_det.onnx" ]]; then
@@ -28,7 +71,7 @@ if [[ ! -f "${MODELS_DIR}/latin_dict.txt" ]]; then
     -o "${MODELS_DIR}/latin_dict.txt"
 fi
 
-if [[ "${1:-}" == "--with-ort" ]]; then
+if [[ "${WITH_ORT}" -eq 1 ]]; then
   echo "==> Downloading ONNX Runtime Linux x86_64 wheel from PyPI (CPU EP, zero iGPU wakeup)..."
   mkdir -p "${ORT_DIR}"
   python3 - "${ORT_DIR}" <<'PY'

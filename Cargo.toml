@@ -11,7 +11,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/baho/npu-screen-recall"
+repository = "https://github.com/baho0/npu-screen-recall"
 
 [workspace.dependencies]
 anyhow = "1"

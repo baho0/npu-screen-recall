@@ -1,0 +1,21 @@
+post_install() {
+    cat <<'EOF'
+==> npu-screen-recall post-install steps:
+  1. Download PP-OCR models & local ONNX Runtime into ~/.local/share/npu-screen-recall/models:
+       /usr/share/npu-screen-recall/scripts/download_models.sh --with-ort --user
+  2. Create your user config (~/.config/npu-screen-recall/config.toml):
+       recall init-config
+  3. Enable and start the background Wayland daemon:
+       systemctl --user enable --now recalld.service
+  4. Verify NPU / OCR stack and launch the interactive TUI:
+       recall npu-status
+       recall
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Restart the user daemon to pick up the updated recalld binary:
+      systemctl --user daemon-reload && systemctl --user restart recalld.service
+EOF
+}

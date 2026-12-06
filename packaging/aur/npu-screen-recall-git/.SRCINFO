@@ -1,0 +1,25 @@
+pkgbase = npu-screen-recall-git
+	pkgdesc = Event-driven Wayland screen recall daemon, hybrid semantic search TUI, and on-demand AMD XDNA 2 NPU RAG
+	pkgver = 0.1.0.r0.g0000000
+	pkgrel = 1
+	url = https://github.com/baho0/npu-screen-recall
+	install = npu-screen-recall-git.install
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = git
+	makedepends = pkgconf
+	depends = gcc-libs
+	depends = glibc
+	depends = wayland
+	optdepends = spectacle: fallback active-window capture on KDE Plasma if KWin ScreenShot2 is restricted
+	optdepends = xrt: AMD Ryzen AI XDNA / XDNA 2 NPU runtime
+	optdepends = xrt-plugin-amdxdna: AMD XDNA NPU kernel/user plugin for XRT
+	optdepends = curl: required by download_models.sh to fetch PP-OCR models
+	optdepends = python: required by download_models.sh --with-ort to extract libonnxruntime.so
+	provides = npu-screen-recall
+	conflicts = npu-screen-recall
+	source = npu-screen-recall-git::git+https://github.com/baho0/npu-screen-recall.git
+	sha256sums = SKIP
+
+pkgname = npu-screen-recall-git
