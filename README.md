@@ -82,7 +82,7 @@ Most screen-memory tools continuously poll full-desktop screenshots, burn batter
 flowchart TD
     A["Wayland / KWin / Hyprland / Sway Events<br/>+ UPower / login1 / ext-idle-notify-v1"] --> B["1. Debounce & Power Gate<br/>Pause on lock, idle, low battery; 2x debounce on battery"]
     B --> C["2. App & Title Pre-Filter<br/>Blacklisted IDE / terminal / private title -> metadata only"]
-    C --> D["3. Active-Window ROI & Browser Top-Bar Crop<br/>wlr-screencopy SHM or KDE Spectacle -> 64-bit dHash gate"]
+    C --> D["3. Active-Window ROI & Browser Top-Bar Crop<br/>KWin ScreenShot2 D-Bus pipe or wlr-screencopy SHM -> 64-bit dHash gate"]
     D --> E["4. Bounded Channel (Drop-Stale Backpressure)<br/>PP-OCRv4/v5 (ORT VitisAI / CPU) or FastFlowLM NPU VLM"]
     E --> F["5. Clean & Deduplicate<br/>Heuristic CodeFilter -> 64-bit SimHash + scroll line-diff"]
     F --> G[("6. Batched SQLite WAL + FTS5 + 768-d Vectors<br/>RAM BatchWriter (15 s flush) + retention pruning")]
@@ -102,7 +102,7 @@ flowchart TD
 
 | Component | Status | Notes |
 | --- | --- | --- |
-| **KDE Plasma 6 (KWin)** | Tested | Ephemeral KWin D-Bus script + silent background `spectacle` ROI capture |
+| **KDE Plasma 6 (KWin)** | Tested | Ephemeral KWin D-Bus script + native `org.kde.KWin.ScreenShot2` zero-disk pipe (`~16–25 ms`, automatic `spectacle` fallback) |
 | **Hyprland** | Supported | Native `.socket2.sock` / `.socket.sock` IPC + `wlr-screencopy` zero-copy SHM |
 | **Sway** | Supported | Native `i3-ipc` + `wlr-screencopy` zero-copy SHM |
 | **AMD Ryzen AI (XDNA 2)** | Tested | Native FastFlowLM (`flm`) for `embed-gemma:300m`, `qwen3.5:4b`, `gemma3:1b`, VLM OCR |
@@ -114,7 +114,7 @@ flowchart TD
 
 - **OS:** Linux on Wayland (tested on Arch Linux with KDE Plasma 6.8 / KWin)
 - **Toolchain:** Rust (edition 2024)
-- **KDE Capture Helper:** `spectacle` (only required on KDE Plasma; Hyprland/Sway use native `wlr-screencopy`)
+- **KDE Fallback Capture Helper (Optional):** `spectacle` (only used as an automatic fallback if `org.kde.KWin.ScreenShot2` is unavailable or restricted)
 - **Optional AMD NPU Stack:** AMD Ryzen AI XDNA / XDNA 2 (`/dev/accel/accel0`), matching `xrt` + `xrt-plugin-amdxdna`, and [FastFlowLM (`flm`)](https://www.fastflowlm.com/) for semantic embeddings, `recall ask`, and `--vlm`
 
 ---
@@ -269,7 +269,7 @@ journalctl --user -u recalld.service -f
 - [x] PP-OCRv4/v5 Latin OCR + heuristic `CodeFilter` + `dhash`/`SimHash` deduplication
 - [x] On-demand AMD XDNA 2 NPU embeddings (`embed-gemma:300m`), hybrid RRF search, and session-stitched RAG (`qwen3.5:4b`)
 - [x] Interactive Tokyo-Night `ratatui` TUI (`recall`) + direct CLI subcommands
-- [ ] Native KDE PipeWire / `xdg-desktop-portal` ScreenCast capture (eliminating `spectacle` subprocesses)
+- [x] Native KDE Plasma 6 `org.kde.KWin.ScreenShot2` zero-disk D-Bus pipe capture (eliminating `spectacle` subprocesses & temp files)
 - [ ] Pluggable OpenAI-compatible local LLM backend (`ollama`, `llama.cpp`) for non-XDNA hardware
 - [ ] AUR `PKGBUILD` (`npu-screen-recall-git`) & automated GitHub release binaries
 

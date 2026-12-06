@@ -38,6 +38,7 @@ battery_debounce_multiplier = 2.0
 
 [capture]
 # Yakalama arka ucu: "auto", "kwin-dbus", "wlr-screencopy", "spectacle"
+# ("auto": KDE Plasma 6'da native org.kde.KWin.ScreenShot2 D-Bus pipe + spectacle fallback; Hyprland/Sway'de wlr-screencopy)
 backend = "auto"
 
 # Görsel fark (dhash) Hamming mesafesi eşiği (0..64)

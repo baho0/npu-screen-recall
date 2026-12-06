@@ -320,7 +320,7 @@ async fn main() -> Result<()> {
                 let img_res = tokio::task::spawn_blocking(move || cap.capture_active_window(&win_clone)).await;
                 let Ok(Ok(img)) = img_res else { continue };
 
-                // Guard against Alt+Tab occurring while `spectacle` was taking the screenshot
+                // Guard against Alt+Tab occurring during active-window capture
                 if !win_rx.is_empty() {
                     debug!(app_id = %win.app_id, "Active window changed during scroll capture; discarding frame");
                     continue;

@@ -2,6 +2,15 @@
 
 All notable changes to `npu-screen-recall` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Native KDE Plasma 6 `org.kde.KWin.ScreenShot2` D-Bus Capture (`recalld`):**
+  - Streams active-window raw pixels directly from KWin over an anonymous UNIX pipe into memory (~16–25 ms, zero `spectacle` subprocesses, zero temporary PNG files, zero PNG encode/decode overhead, zero PipeWire screen-sharing popups).
+  - Atomic `windowId` verification against KWin's `CaptureActiveWindow` metadata prevents Alt+Tab mislabeling races.
+  - Supports Qt6 `QImage::Format` 8-bit (`RGB32`, `ARGB32`, `RGBA8888`, `RGB888`, `BGR888`) and 10-bit HDR (`BGR30`, `RGB30`) pixel buffers.
+  - `capture.backend = "auto"` on KDE uses `kde-kwin-screenshot2` first and transparently falls back to `spectacle` only if KWin denies access or lacks the interface.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added
