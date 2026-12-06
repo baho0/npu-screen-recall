@@ -1,6 +1,6 @@
 pkgbase = npu-screen-recall-git
 	pkgdesc = Event-driven Wayland screen recall daemon, hybrid semantic search TUI, and on-demand AMD XDNA 2 NPU RAG
-	pkgver = 0.1.0.r0.g0000000
+	pkgver = 0.2.0.r0.g0000000
 	pkgrel = 1
 	url = https://github.com/baho0/npu-screen-recall
 	install = npu-screen-recall-git.install

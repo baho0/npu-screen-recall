@@ -2,7 +2,7 @@
 
 All notable changes to `npu-screen-recall` are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-06
 
 ### Added
 - **Native KDE Plasma 6 `org.kde.KWin.ScreenShot2` D-Bus Capture (`recalld`):**
