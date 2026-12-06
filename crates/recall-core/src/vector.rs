@@ -23,8 +23,10 @@ pub fn encode_embedding_f32(vec: &[f32]) -> Vec<u8> {
 
 /// Decodes little-endian `f32` bytes back into a vector.
 pub fn decode_embedding_f32(blob: &[u8]) -> Vec<f32> {
-    blob.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect()
 }
 
@@ -36,9 +38,8 @@ pub fn cosine_similarity_bytes(query_norm: &[f32], blob: &[u8]) -> f32 {
         return 0.0;
     }
     let mut dot = 0.0f32;
-    for (q, chunk) in query_norm.iter().zip(blob.chunks_exact(4)) {
-        let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        dot += q * v;
+    for (q, &chunk) in query_norm.iter().zip(blob.as_chunks::<4>().0) {
+        dot += q * f32::from_le_bytes(chunk);
     }
     dot
 }

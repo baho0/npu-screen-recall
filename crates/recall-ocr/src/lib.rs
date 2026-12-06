@@ -44,10 +44,10 @@ impl NpuEnvironmentStatus {
 /// Resolves `libonnxruntime.so` path from config, `ORT_DYLIB_PATH`, system/Ryzen AI dirs,
 /// XDG local data dir, or workspace `models/ort/`.
 pub fn resolve_onnxruntime_dylib(cfg: &OcrConfig) -> Option<PathBuf> {
-    if let Some(p) = &cfg.onnxruntime_dylib {
-        if p.exists() {
-            return Some(p.clone());
-        }
+    if let Some(p) = &cfg.onnxruntime_dylib
+        && p.exists()
+    {
+        return Some(p.clone());
     }
     if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
         let p = PathBuf::from(env_path);

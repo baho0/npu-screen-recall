@@ -414,19 +414,18 @@ async fn run_kwin_watcher(tx: mpsc::Sender<WindowInfo>) -> Result<()> {
 
 /// Unloads the ephemeral KWin watcher script on clean daemon shutdown.
 pub async fn cleanup_kwin_watcher() {
-    if let Ok(conn) = zbus::Connection::session().await {
-        if let Ok(scripting) = zbus::Proxy::new(
+    if let Ok(conn) = zbus::Connection::session().await
+        && let Ok(scripting) = zbus::Proxy::new(
             &conn,
             "org.kde.KWin",
             "/Scripting",
             "org.kde.kwin.Scripting",
         )
         .await
-        {
-            let _ = scripting
-                .call::<_, _, bool>("unloadScript", &(KWIN_SCRIPT_PLUGIN,))
-                .await;
-        }
+    {
+        let _ = scripting
+            .call::<_, _, bool>("unloadScript", &(KWIN_SCRIPT_PLUGIN,))
+            .await;
     }
     let script_path = std::env::temp_dir().join(format!(
         "npu-screen-recall-kwin-{}.js",

@@ -42,35 +42,34 @@ pub fn probe_npu_stack() -> NpuStackDiagnostics {
         if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
             flm_ready = v["ready"].as_bool().unwrap_or(false);
             flm_platform = v["npu_platform"].as_str().map(String::from);
-            if let Some(dev) = v["devices"].as_array().and_then(|a| a.first()) {
-                if let (Some(maj), Some(min), Some(pat), Some(bld)) = (
+            if let Some(dev) = v["devices"].as_array().and_then(|a| a.first())
+                && let (Some(maj), Some(min), Some(pat), Some(bld)) = (
                     dev["fw_major"].as_u64(),
                     dev["fw_minor"].as_u64(),
                     dev["fw_patch"].as_u64(),
                     dev["fw_build"].as_u64(),
-                ) {
-                    flm_firmware = Some(format!("{maj}.{min}.{pat}.{bld}"));
-                }
+                )
+            {
+                flm_firmware = Some(format!("{maj}.{min}.{pat}.{bld}"));
             }
         }
     }
 
-    if flm_installed {
-        if let Ok(out) = Command::new("flm")
+    if flm_installed
+        && let Ok(out) = Command::new("flm")
             .args(["list", "--filter", "installed", "--quiet"])
             .output()
-        {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                let cleaned = line
-                    .trim()
-                    .trim_start_matches('-')
-                    .trim()
-                    .trim_end_matches('✅')
-                    .trim();
-                if !cleaned.is_empty() && !cleaned.starts_with("Models") {
-                    flm_models.push(cleaned.to_string());
-                }
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            let cleaned = line
+                .trim()
+                .trim_start_matches('-')
+                .trim()
+                .trim_end_matches('✅')
+                .trim();
+            if !cleaned.is_empty() && !cleaned.starts_with("Models") {
+                flm_models.push(cleaned.to_string());
             }
         }
     }
@@ -688,10 +687,7 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
 
 fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    loop {
-        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
+    while let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") {
         let size_str = std::str::from_utf8(&data[..crlf])?
             .split(';')
             .next()

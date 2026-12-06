@@ -344,27 +344,24 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for Screencop
     ) {
         match event {
             zwlr_screencopy_frame_v1::Event::Buffer {
-                format,
+                format: WEnum::Value(fmt),
                 width,
                 height,
                 stride,
             } => {
-                if let WEnum::Value(fmt) = format {
-                    if state.buffer_info.is_none() {
-                        state.buffer_info = Some(ShmBufferInfo {
-                            format: fmt,
-                            width,
-                            height,
-                            stride,
-                        });
-                    }
+                if state.buffer_info.is_none() {
+                    state.buffer_info = Some(ShmBufferInfo {
+                        format: fmt,
+                        width,
+                        height,
+                        stride,
+                    });
                 }
             }
-            zwlr_screencopy_frame_v1::Event::Flags { flags } => {
-                if let WEnum::Value(f) = flags {
-                    state.y_invert =
-                        f.contains(zwlr_screencopy_frame_v1::Flags::YInvert);
-                }
+            zwlr_screencopy_frame_v1::Event::Flags {
+                flags: WEnum::Value(f),
+            } => {
+                state.y_invert = f.contains(zwlr_screencopy_frame_v1::Flags::YInvert);
             }
             zwlr_screencopy_frame_v1::Event::Ready { .. } => {
                 state.ready = true;

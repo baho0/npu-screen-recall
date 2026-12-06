@@ -191,10 +191,11 @@ fn is_code_identifier(word: &str) -> bool {
     }
     // camelCase: starts lowercase, contains an uppercase letter in the middle
     let mut chars = word.chars();
-    if let Some(first) = chars.next() {
-        if first.is_lowercase() && chars.any(|c| c.is_uppercase()) {
-            return true;
-        }
+    if let Some(first) = chars.next()
+        && first.is_lowercase()
+        && chars.any(|c| c.is_uppercase())
+    {
+        return true;
     }
     false
 }

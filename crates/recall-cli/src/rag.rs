@@ -127,33 +127,33 @@ where
     let mut semantic_hits: Vec<SearchResult> = Vec::new();
     if use_embeddings {
         on_status("[recall] Running semantic vector search on NPU...");
-        if let Ok(qvec) = client.embed_query(&embed_model, &question_text) {
-            if let Ok(vhits) = storage.vector_search(
+        if let Ok(qvec) = client.embed_query(&embed_model, &question_text)
+            && let Ok(vhits) = storage.vector_search(
                 &qvec,
                 req.app.as_deref(),
                 since_ts,
                 until_ts,
                 fetch_limit,
                 0.25,
-            ) {
-                semantic_hits = vhits
-                    .into_iter()
-                    .filter(|h| allow_hit(&h.app_id, h.window_title.as_deref().unwrap_or("")))
-                    .collect();
-                if !semantic_hits.is_empty() {
-                    on_status(&format!(
-                        "[recall] Semantic vector hits: {} (top score: {:.3})",
-                        semantic_hits.len(),
-                        semantic_hits[0].rank
-                    ));
-                    let mut merged = semantic_hits.clone();
-                    for h in hits {
-                        if !merged.iter().any(|e| e.id == h.id) {
-                            merged.push(h);
-                        }
+            )
+        {
+            semantic_hits = vhits
+                .into_iter()
+                .filter(|h| allow_hit(&h.app_id, h.window_title.as_deref().unwrap_or("")))
+                .collect();
+            if !semantic_hits.is_empty() {
+                on_status(&format!(
+                    "[recall] Semantic vector hits: {} (top score: {:.3})",
+                    semantic_hits.len(),
+                    semantic_hits[0].rank
+                ));
+                let mut merged = semantic_hits.clone();
+                for h in hits {
+                    if !merged.iter().any(|e| e.id == h.id) {
+                        merged.push(h);
                     }
-                    hits = merged;
                 }
+                hits = merged;
             }
         }
     }
@@ -342,6 +342,7 @@ Sadece kayıtlardaki bilgilere dayan; uydurma yapma ve bu talimatı tekrarlama. 
 }
 
 /// Runs on-demand hybrid semantic search (`FTS5` + `embed-gemma:300m` cosine RRF).
+#[allow(clippy::too_many_arguments)]
 pub fn run_semantic_search<F>(
     storage: &Storage,
     cfg: &Config,
@@ -703,8 +704,7 @@ fn is_browser_chrome_line(line: &str) -> bool {
 
 fn fold_turkish_ascii(s: &str) -> String {
     s.to_lowercase()
-        .replace('ı', "i")
-        .replace('İ', "i")
+        .replace(['ı', 'İ'], "i")
         .replace('ş', "s")
         .replace('ğ', "g")
         .replace('ü', "u")
@@ -757,7 +757,7 @@ pub fn clean_ui_noise(text: &str) -> String {
 fn build_turkish_fts_terms(keywords: &[String]) -> String {
     let mut terms = Vec::new();
     for kw in keywords {
-        let norm = kw.replace('ı', "i").replace('İ', "i");
+        let norm = kw.replace(['ı', 'İ'], "i");
         let full = format!("\"{}\"*", norm.replace('"', "\"\""));
         if !terms.contains(&full) {
             terms.push(full);

@@ -569,12 +569,11 @@ pub fn run_tui(db_path: &Path, cfg: &Config) -> Result<()> {
 
         terminal.draw(|f| draw_ui(f, &mut app))?;
 
-        if event::poll(Duration::from_millis(80))? {
-            if let Event::Key(key) = event::read()? {
-                if app.handle_key(key) {
-                    break;
-                }
-            }
+        if event::poll(Duration::from_millis(80))?
+            && let Event::Key(key) = event::read()?
+            && app.handle_key(key)
+        {
+            break;
         }
     }
 

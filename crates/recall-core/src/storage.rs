@@ -80,12 +80,12 @@ pub struct Storage {
 
 impl Storage {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!("Failed to create DB directory: {}", parent.display())
-                })?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("Failed to create DB directory: {}", parent.display())
+            })?;
         }
         let conn = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite DB: {}", path.display()))?;
@@ -660,7 +660,7 @@ impl BatchWriter {
 /// Converts user search text into a safe FTS5 MATCH query.
 /// Folds Turkish dotless/dotted `ı`/`İ` -> `i` to complement `unicode61 remove_diacritics 2`.
 fn build_fts_query(raw: &str) -> String {
-    let normalized = raw.replace('ı', "i").replace('İ', "i");
+    let normalized = raw.replace(['ı', 'İ'], "i");
     // Allow explicit quoted phrases or boolean operators if user typed them;
     // otherwise safely quote each whitespace token with prefix matching.
     if normalized.contains('"') || normalized.contains(" OR ") || normalized.contains(" NEAR") {

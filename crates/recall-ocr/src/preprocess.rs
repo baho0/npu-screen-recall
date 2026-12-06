@@ -326,12 +326,13 @@ pub fn decode_ctc(
             }
         }
 
-        if best_idx != 0 && best_idx != prev_idx {
-            if let Some(ch) = charset.get(best_idx - 1) {
-                text.push_str(ch);
-                conf_sum += best_val.clamp(0.0, 1.0);
-                conf_count += 1;
-            }
+        if best_idx != 0
+            && best_idx != prev_idx
+            && let Some(ch) = charset.get(best_idx - 1)
+        {
+            text.push_str(ch);
+            conf_sum += best_val.clamp(0.0, 1.0);
+            conf_count += 1;
         }
         prev_idx = best_idx;
     }

@@ -223,20 +223,20 @@ async fn main() -> Result<()> {
                 maybe_rec = rec_rx.recv() => {
                     match maybe_rec {
                         Some(rec) => {
-                            if batch.push(rec) {
-                                if let Err(e) = batch.flush(&mut storage) {
-                                    error!(error = %e, "Failed to flush capture batch");
-                                }
+                            if batch.push(rec)
+                                && let Err(e) = batch.flush(&mut storage)
+                            {
+                                error!(error = %e, "Failed to flush capture batch");
                             }
                         }
                         None => break,
                     }
                 }
                 _ = flush_tick.tick() => {
-                    if batch.pending_len() > 0 {
-                        if let Err(e) = batch.flush(&mut storage) {
-                            error!(error = %e, "Periodic SQLite batch flush failed");
-                        }
+                    if batch.pending_len() > 0
+                        && let Err(e) = batch.flush(&mut storage)
+                    {
+                        error!(error = %e, "Periodic SQLite batch flush failed");
                     }
                 }
                 _ = prune_tick.tick() => {
@@ -328,10 +328,10 @@ async fn main() -> Result<()> {
 
                 let img = crop_top_bar(img, config.crop_top_px_for_app(&win.app_id));
                 let curr_dhash = compute_dhash_rgb(&img);
-                if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
-                    if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
-                        continue;
-                    }
+                if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id)
+                    && is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold)
+                {
+                    continue;
                 }
                 last_dhash_by_app.insert(win.app_id.clone(), curr_dhash);
                 info!(
@@ -420,11 +420,11 @@ async fn main() -> Result<()> {
                     dhash = format!("{curr_dhash:016x}"),
                     "Captured active window ROI"
                 );
-                if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id) {
-                    if is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold) {
-                        debug!(app_id = %win.app_id, "Visually identical frame (dhash); skipping OCR");
-                        continue;
-                    }
+                if let Some(&prev_dhash) = last_dhash_by_app.get(&win.app_id)
+                    && is_visually_similar(prev_dhash, curr_dhash, config.capture.dhash_threshold)
+                {
+                    debug!(app_id = %win.app_id, "Visually identical frame (dhash); skipping OCR");
+                    continue;
                 }
                 last_dhash_by_app.insert(win.app_id.clone(), curr_dhash);
 
