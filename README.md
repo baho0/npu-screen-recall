@@ -1,5 +1,6 @@
 # npu-screen-recall
 
+[![CI](https://github.com/baho0/npu-screen-recall/actions/workflows/ci.yml/badge.svg)](https://github.com/baho0/npu-screen-recall/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-orange.svg)](https://www.rust-lang.org/)
 [![Wayland](https://img.shields.io/badge/Wayland-KDE%20%7C%20Hyprland%20%7C%20Sway-blue.svg)](https://wayland.freedesktop.org/)
 [![AMD XDNA 2](https://img.shields.io/badge/AMD%20XDNA%202-NPU-red.svg)](https://www.amd.com/en/products/processors/consumer/ryzen-ai.html)
@@ -170,6 +171,7 @@ User configuration lives at `~/.config/npu-screen-recall/config.toml` (see [`con
 
 - `[general]` — `db_path`, `retention_days` (`30`), `batch_flush_secs` (`15`), `batch_max_records` (`32`)
 - `[watcher]` — `compositor` (`"auto"` | `"kde"` | `"hyprland"` | `"sway"`), `debounce_ms` (`2500`), `idle_timeout_secs` (`60`), `same_window_recheck_secs` (`12`, scroll capture gated by `dhash`)
+- `[capture]` — `backend`, `dhash_threshold` (`4`), `crop_top_px` (`0`), `[capture.app_crop_top_px]` (strips browser tab/address bars before `dhash` & OCR: `brave`/`chromium`/`chrome` = `92px`, `firefox`/`zen` = `88px`)
 - `[power]` — `pause_on_battery` (`false`), `min_battery_percent` (`20`), `battery_debounce_multiplier` (`2.0`)
 - `[filter]` — `blacklist_apps`, `blacklist_title_keywords`, `enable_code_filter` (`true`), `simhash_threshold` (`6`)
 - `[ocr]` — `provider` (`"auto"` | `"vitisai"` | `"cpu"` | `"flm-vlm"`), `cpu_threads` (`2`), static tensor shapes
