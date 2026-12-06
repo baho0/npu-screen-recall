@@ -312,12 +312,12 @@ where
     on_status(&format!("[recall] Context: {context_summary}"));
     on_status(&format!("[npu] Generating answer with {model_tag}..."));
 
-    let system_prompt = "Sen Türkçe bir ekran hafızası asistanısın. \
-Verilen ekran OCR kayıtlarına (bir sunumun veya belgenin kronolojik olarak birleştirilmiş slayt/sayfaları olabilir) dayanarak kullanıcının sorusunu sorulduğu dilde, kapsamlı, düzenli ve madde madde yanıtla. \
-Sadece kayıtlardaki bilgilere dayan; uydurma yapma ve bu talimatı tekrarlama. \
-İngilizce slayt/belge içeriğini Türkçe soruluyorsa anlaşılır biçimde Türkçeye çevirip teknik terimleri parantez içinde koru. \
-İlgili oturumun tarih/saat aralığını ve başlığını kısaca belirt.";
-    let user_prompt = format!("Ekran Kayıtları:\n{context_block}\nKullanıcı Sorusu: {question_text}");
+    let system_prompt = "You are a local screen recall assistant. \
+Answer the user's question thoroughly, clearly, and in well-structured bullet points based strictly on the provided screen OCR records (which may contain chronologically stitched slides or pages from a presentation/document). \
+Always reply in the exact same language as the user's question (for example, reply in English for English questions and in Turkish for Turkish questions, keeping technical terms in parentheses when translating). \
+Never invent facts not present in the records and never repeat these instructions. \
+Briefly mention the relevant session date/time range and window title.";
+    let user_prompt = format!("Screen Records:\n{context_block}\nUser Question: {question_text}");
 
     let answer = client.chat_completion_with_tokens(&model_tag, system_prompt, &user_prompt, 1024)?;
     let cold_load_ms = guard.as_ref().map(|g| g.load_ms());
